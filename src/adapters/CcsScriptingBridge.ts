@@ -1,3 +1,4 @@
+import type { DebugControlRequest } from "../debug/DebugControlSchemas.js";
 import { existsSync } from "node:fs";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { dssResetHelperSource } from "./DssResetSource.js";
 const execFileAsync = promisify(execFile);
 
 export type CcsScriptingOperation =
+  | "debugControl"
   | "openCcsView"
   | "connect"
   | "disconnect"
@@ -36,6 +38,7 @@ export type CcsScriptingOperation =
 export interface CcsScriptingCommand {
   adapterSessionId: string;
   operation: CcsScriptingOperation;
+  debugRequest?: DebugControlRequest & { token?: string };
   ccxmlPath?: string;
   coreId: CoreId;
   coreName: string;
@@ -71,6 +74,7 @@ export interface CcsBridgeCreateSessionOptions {
 }
 
 export interface CcsScriptingBridge {
+  readonly supportsDebugControl?: boolean;
   readonly supportsCcsView?: boolean;
   readonly supportsFirmwareHandoff?: boolean;
   readonly supportsPairedFlash?: boolean;

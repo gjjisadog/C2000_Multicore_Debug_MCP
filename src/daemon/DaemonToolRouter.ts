@@ -29,6 +29,7 @@ interface PowerCycleDependencies {
 }
 
 const POST_CYCLE_STARTUP_TOOLS = new Set([
+  "c2000_stepCore", "c2000_runToBreakpoint",
   "c2000_runCore", "c2000_continue", "c2000_runCores", "c2000_reset", "c2000_resetCores",
   "c2000_reloadResetRunToMain", "c2000_runBootHandoffDiagnosis", "c2000_runReloadAndDiagnose",
   "c2000_launchMulticoreDebug", "c2000_launchMulticoreDebugSafe", "c2000_launchMulticoreDebugWithActions",

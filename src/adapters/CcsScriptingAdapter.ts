@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { debugControlResultSchema, type DebugControlRequest, type DebugControlResult } from "../debug/DebugControlSchemas.js";
 import type { DebugAdapter, AdapterCreateSessionOptions, AdapterSession, CcsViewResult } from "./types.js";
 import type { CoreId, CoreInfo, EvaluateResult, ExpressionAssignmentValue, ResolveResult, ResetEvidence, ResetType, TargetRunState } from "../debug/types.js";
 import type { CcsScriptingBridge, CcsScriptingCommand } from "./CcsScriptingBridge.js";
@@ -135,6 +137,14 @@ export class CcsScriptingAdapter implements DebugAdapter {
 
   async disconnect(session: AdapterSession, coreId: CoreId): Promise<void> {
     await this.execute(session, coreId, { operation: "disconnect" });
+  }
+
+  async debugControl(session: AdapterSession, coreId: CoreId, request: DebugControlRequest): Promise<DebugControlResult> {
+    if (!this.bridge.supportsDebugControl) throw new DebugMcpError("DebugControlUnsupported", "Breakpoint and stepping operations require persistent DSS");
+    const result = await this.execute(session, coreId, {
+      operation: "debugControl", debugRequest: request.operation === "addBreakpoint" ? { ...request, token: `bp-${randomUUID()}` } : request
+    }, "timeoutMs" in request ? request.timeoutMs + 2000 : undefined);
+    return debugControlResultSchema.parse(result);
   }
 
   async run(session: AdapterSession, coreId: CoreId): Promise<void> {
@@ -401,7 +411,7 @@ export class CcsScriptingAdapter implements DebugAdapter {
   private async execute(
     session: AdapterSession,
     coreId: CoreId,
-    command: Pick<CcsScriptingCommand, "operation" | "targetCoreId" | "resetType" | "programUri" | "binaryLoadAddress" | "limitFlashErase" | "expression" | "expressions" | "diagnostics" | "valueExpression" | "page" | "address" | "value" | "typeSize" | "flashBanks" | "cpu1FlashBanks">,
+    command: Pick<CcsScriptingCommand, "operation" | "debugRequest" | "targetCoreId" | "resetType" | "programUri" | "binaryLoadAddress" | "limitFlashErase" | "expression" | "expressions" | "diagnostics" | "valueExpression" | "page" | "address" | "value" | "typeSize" | "flashBanks" | "cpu1FlashBanks">,
     timeoutOverrideMs?: number
   ): Promise<Record<string, unknown>> {
     const core = this.requireCore(session, coreId);

@@ -301,8 +301,8 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: 33,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 98,
-      advancedOnlyCount: 96,
+      hiddenBySurfaceCount: 106,
+      advancedOnlyCount: 104,
       compatibilityOnlyCount: 2,
       hiddenAliases: ["c2000_continue", "c2000_pause"]
     }));
@@ -317,7 +317,7 @@ describe("MCP tool surface profiles", () => {
     expect(guide.surface).toBe("agent");
     expect(guide.aliases).toEqual([]);
     expect(guide.hiddenAliases).toEqual(["c2000_continue", "c2000_pause"]);
-    expect(guide.advancedOnly).toBe(96);
+    expect(guide.advancedOnly).toBe(104);
     expect(guide.compatibilityOnly).toBe(2);
   });
 
@@ -340,14 +340,14 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: 33,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 98,
-      advancedOnlyCount: 96,
+      hiddenBySurfaceCount: 106,
+      advancedOnlyCount: 104,
       compatibilityOnlyCount: 2,
       counts: expect.objectContaining({
         registered: 33,
         hiddenBySafety: 8,
-        hiddenBySurface: 98,
-        advancedOnly: 96,
+        hiddenBySurface: 106,
+        advancedOnly: 104,
         compatibilityOnly: 2
       }),
       hiddenAliases: ["c2000_continue", "c2000_pause"]
@@ -425,8 +425,8 @@ describe("MCP tool surface profiles", () => {
     expect(safeAgent.count).toBe(MAX_AGENT_TOOL_COUNT);
     expect(safeAgent.bytes).toBeLessThan(safeAdvanced.bytes);
     expect(safeAdvanced.bytes).toBeLessThan(safeCompatibility.bytes);
-    expect(safeCompatibility.count).toBe(131);
-    expect(fullCompatibility.count).toBe(139);
+    expect(safeCompatibility.count).toBe(139);
+    expect(fullCompatibility.count).toBe(147);
     expect(fullCompatibility.bytes).toBeGreaterThan(safeCompatibility.bytes);
   });
 

@@ -1,3 +1,6 @@
+import type { WaveformService } from "../analytics/WaveformService.js";
+import { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSchema } from "./toolSchemas.js";
+import { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "./toolSchemas.js";
 import type { z } from "zod";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
@@ -172,6 +175,7 @@ function assertBoundedWorkflowPolling(timeoutMs: number, intervalMs: number): vo
 }
 
 export interface ToolHandlerDeps {
+  waveforms?: WaveformService;
   /** Optional process-local recorder for standalone runtimes; daemon routing records centrally. */
   outcomeAnalytics?: Pick<OutcomeAnalyticsService, "recordToolInvocation">;
   /** Capability lifecycle audit recorder; kept separate to avoid double-recording daemon tool calls. */
@@ -356,6 +360,10 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
   const createAcceptanceClosure = deps.createAcceptanceClosure ?? unavailableJobEngine;
   const exportTrace = deps.exportTrace ?? unavailableTrace;
   const collectFailureBundle = deps.collectFailureBundle ?? unavailableTrace;
+  const requireWaveforms = () => {
+    if (!deps.waveforms) throw new DebugMcpError("WaveformUnavailable", "Offline waveform service is not configured in this runtime");
+    return deps.waveforms;
+  };
   const createRunBaseline = deps.createRunBaseline ?? unavailableJobEngine;
   const compareRunWithBaseline = deps.compareRunWithBaseline ?? unavailableJobEngine;
   const unavailableVerification = () => { throw new DebugMcpError("DaemonUnavailable", "Engineering verification service is not configured"); };
@@ -755,6 +763,9 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
     async createAcceptanceClosure(input: z.input<typeof createAcceptanceClosureSchema>) { try { return ok(await createAcceptanceClosure(createAcceptanceClosureSchema.parse(input))); } catch (error) { return fail(error, { jobId: input.jobId }); } },
     async exportTrace(input: z.input<typeof exportTraceSchema>) { try { return ok(await exportTrace(exportTraceSchema.parse(input))); } catch (error) { return fail(error, { jobId: input.jobId }); } },
     async collectFailureBundle(input: z.input<typeof collectFailureBundleSchema>) { try { return ok(await collectFailureBundle(collectFailureBundleSchema.parse(input))); } catch (error) { return fail(error, { jobId: input.jobId }); } },
+    async analyzeWaveform(input: z.input<typeof analyzeWaveformSchema>) { try { return ok(await requireWaveforms().analyze(analyzeWaveformSchema.parse(input))); } catch (error) { return fail(error); } },
+    async compareWaveforms(input: z.input<typeof compareWaveformsSchema>) { try { return ok(await requireWaveforms().compare(compareWaveformsSchema.parse(input))); } catch (error) { return fail(error); } },
+    async exportWaveformReport(input: z.input<typeof exportWaveformReportSchema>) { try { return ok(await requireWaveforms().export(exportWaveformReportSchema.parse(input))); } catch (error) { return fail(error); } },
     async createRunBaseline(input: z.input<typeof createRunBaselineSchema>) { try { return ok(await createRunBaseline(createRunBaselineSchema.parse(input))); } catch (error) { return fail(error, { jobId: input.jobId }); } },
     async compareRunWithBaseline(input: z.input<typeof compareRunWithBaselineSchema>) { try { return ok(await compareRunWithBaseline(compareRunWithBaselineSchema.parse(input))); } catch (error) { return fail(error, { jobId: input.jobId, baselineId: input.baselineId }); } },
     async verifyBuild(input: z.input<typeof verifyBuildSchema>) { try { return ok(await verifyBuild(verifyBuildSchema.parse(input))); } catch (error) { return fail(error, { verificationId: input.verificationId, jobId: input.jobId }); } },
@@ -1133,6 +1144,37 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
 
     async disconnectTarget(input: z.infer<typeof sessionCoreSchema>) {
       return targetStateResult(input, () => manager.disconnectTarget(input.sessionId, input.coreId));
+    },
+
+    async addBreakpoint(input: z.input<typeof addBreakpointSchema>) {
+      const parsed = addBreakpointSchema.parse(input);
+      try { return ok(await manager.debugControl(parsed.sessionId, parsed.coreId, { operation: "addBreakpoint", location: parsed.location })); }
+      catch (error) { return fail(error, { sessionId: parsed.sessionId, coreId: parsed.coreId }); }
+    },
+    async listBreakpoints(input: z.input<typeof listBreakpointsSchema>) {
+      const parsed = listBreakpointsSchema.parse(input);
+      try { return ok(await manager.debugControl(parsed.sessionId, parsed.coreId, { operation: "listBreakpoints" })); }
+      catch (error) { return fail(error, { sessionId: parsed.sessionId, coreId: parsed.coreId }); }
+    },
+    async removeBreakpoint(input: z.input<typeof removeBreakpointSchema>) {
+      const parsed = removeBreakpointSchema.parse(input);
+      try { return ok(await manager.debugControl(parsed.sessionId, parsed.coreId, { operation: "removeBreakpoint", breakpointId: parsed.breakpointId })); }
+      catch (error) { return fail(error, { sessionId: parsed.sessionId, coreId: parsed.coreId }); }
+    },
+    async stepCore(input: z.input<typeof stepCoreSchema>) {
+      const parsed = stepCoreSchema.parse(input);
+      try { return ok(await manager.debugControl(parsed.sessionId, parsed.coreId, { operation: "stepCore", mode: parsed.mode, expressions: parsed.expressions, timeoutMs: parsed.timeoutMs })); }
+      catch (error) { return fail(error, { sessionId: parsed.sessionId, coreId: parsed.coreId }); }
+    },
+    async runToBreakpoint(input: z.input<typeof runToBreakpointSchema>) {
+      const parsed = runToBreakpointSchema.parse(input);
+      try {
+        const result = await manager.debugControl(parsed.sessionId, parsed.coreId, { operation: "runToBreakpoint", breakpointId: parsed.breakpointId, expressions: parsed.expressions, timeoutMs: parsed.timeoutMs });
+        if (result.operation === "runToBreakpoint" && result.breakpointHit === false) {
+          return { ...fail(new DebugMcpError("BreakpointNotHit", "Target halted at a different PC; capture is preserved")), ...result };
+        }
+        return ok(result);
+      } catch (error) { return fail(error, { sessionId: parsed.sessionId, coreId: parsed.coreId }); }
     },
 
     async runCore(input: z.infer<typeof sessionCoreSchema>) {

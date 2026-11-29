@@ -26,7 +26,7 @@ export interface CapabilityDescriptor {
 export const CAPABILITY_DESCRIPTORS: readonly CapabilityDescriptor[] = [
   {
     name: "debug.manual",
-    description: "Manual per-core connect/run/halt/reset operations for deep interactive debugging. Prefer task-level workflows for normal IPC bring-up.",
+    description: "Manual per-core connect/run/halt/reset, hardware breakpoints, source stepping and stop-time variable capture for deep interactive debugging. Prefer task-level workflows for normal IPC bring-up.",
     risk: "target-control"
   },
   {
@@ -56,7 +56,7 @@ export const CAPABILITY_DESCRIPTORS: readonly CapabilityDescriptor[] = [
   },
   {
     name: "observability.metrics",
-    description: "Create and compare deterministic run metrics, baselines, and acceptance evidence for regression analysis.",
+    description: "Analyze saved waveforms, export overlay reports, and create/compare deterministic run metrics, baselines, and acceptance evidence for regression analysis.",
     risk: "workflow-confirmation"
   },
   {

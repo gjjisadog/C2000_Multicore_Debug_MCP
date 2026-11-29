@@ -1,3 +1,4 @@
+import type { DebugControlRequest, DebugControlResult } from "../debug/DebugControlSchemas.js";
 import type {
   CoreConfig,
   CoreId,
@@ -45,6 +46,7 @@ export interface DebugAdapter {
   listCores(session: AdapterSession): Promise<CoreInfo[]>;
   connect(session: AdapterSession, coreId: CoreId): Promise<void>;
   disconnect(session: AdapterSession, coreId: CoreId): Promise<void>;
+  debugControl?(session: AdapterSession, coreId: CoreId, request: DebugControlRequest): Promise<DebugControlResult>;
   run(session: AdapterSession, coreId: CoreId): Promise<void>;
   halt(session: AdapterSession, coreId: CoreId): Promise<void>;
   reset(session: AdapterSession, coreId: CoreId, resetType: ResetType): Promise<ResetEvidence | void>;

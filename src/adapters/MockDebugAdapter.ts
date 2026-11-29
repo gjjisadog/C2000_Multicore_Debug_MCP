@@ -1,9 +1,11 @@
+import { type DebugControlRequest, type DebugControlResult, type ManagedBreakpoint } from "../debug/DebugControlSchemas.js";
 import { randomUUID } from "node:crypto";
 import type { DebugAdapter, AdapterCreateSessionOptions, AdapterSession } from "./types.js";
 import type { CoreId, CoreInfo, EvaluateResult, ExpressionAssignmentValue, ResolveResult, ResetType, TargetRunState, TargetStateName } from "../debug/types.js";
 import { DebugMcpError } from "../utils/errors.js";
 
 interface MockCoreState {
+  breakpoints: Map<string, ManagedBreakpoint>;
   connected: boolean;
   active: boolean;
   state: TargetStateName;
@@ -62,6 +64,7 @@ export class MockDebugAdapter implements DebugAdapter {
     const states = new Map<CoreId, MockCoreState>();
     for (const core of options.coreMap) {
       states.set(core.coreId, {
+        breakpoints: new Map(),
         connected: false,
         active: false,
         state: "Disconnected",
@@ -105,6 +108,37 @@ export class MockDebugAdapter implements DebugAdapter {
     this.requireConnected(session, coreId);
   }
 
+  async debugControl(session: AdapterSession, coreId: CoreId, request: DebugControlRequest): Promise<DebugControlResult> {
+    const state = this.getCoreState(session, coreId);
+    if (request.operation === "listBreakpoints") return { operation: request.operation, scope: "managed", breakpoints: [...state.breakpoints.values()] };
+    this.requireConnected(session, coreId);
+    if (state.state !== "Halted") throw new DebugMcpError("CoreNotHalted", "Core must already be halted");
+    if (request.operation === "addBreakpoint") {
+      if (state.breakpoints.size >= 64) throw new DebugMcpError("DebugControlIncomplete", "Managed breakpoint limit reached");
+      const location = request.location;
+      const address = location.kind === "source" ? null : location.kind === "address" ? location.address
+        : `0x${(0x1000 + [...location.symbol].reduce((sum, char) => sum + char.charCodeAt(0), 0)).toString(16)}`;
+      const breakpoint: ManagedBreakpoint = { breakpointId: `bp-${randomUUID()}`, location, address, hardware: true };
+      state.breakpoints.set(breakpoint.breakpointId, breakpoint);
+      return { operation: request.operation, breakpoint };
+    }
+    if (request.operation === "removeBreakpoint") {
+      if (!state.breakpoints.delete(request.breakpointId)) throw new DebugMcpError("BreakpointNotFound", "Breakpoint is not owned by this core");
+      return { operation: request.operation, breakpointId: request.breakpointId, removed: true };
+    }
+    let expected: ManagedBreakpoint | undefined;
+    if (request.operation === "runToBreakpoint") {
+      expected = state.breakpoints.get(request.breakpointId);
+      if (!expected) throw new DebugMcpError("BreakpointNotFound", "Breakpoint is not owned by this core");
+      state.pc = expected.address ?? "0x1000";
+    } else state.pc = `0x${(Number(state.pc) + (request.mode === "out" ? 4 : 2)).toString(16)}`;
+    const results = await this.evaluateExpressions(session, coreId, request.expressions);
+    const snapshot = { state: "Halted" as const, pc: state.pc, results, captureComplete: results.every(result => result.success) };
+    if (request.operation === "stepCore") return { ...snapshot, operation: request.operation, mode: request.mode };
+    return { ...snapshot, operation: request.operation, expectedBreakpointId: request.breakpointId,
+      breakpointHit: expected!.address === null ? null : true, hitVerification: expected!.address === null ? "unavailable" : "pc-match" };
+  }
+
   async run(session: AdapterSession, coreId: CoreId): Promise<void> {
     const state = this.requireConnected(session, coreId);
     state.state = "Running";
@@ -128,6 +162,7 @@ export class MockDebugAdapter implements DebugAdapter {
 
   async loadProgram(session: AdapterSession, coreId: CoreId, programUri: string): Promise<void> {
     const state = this.requireConnected(session, coreId);
+    state.breakpoints.clear();
     state.loadedProgram = programUri;
     state.state = "Halted";
     state.pc = "0x00000000";
@@ -135,6 +170,7 @@ export class MockDebugAdapter implements DebugAdapter {
 
   async loadSymbols(session: AdapterSession, coreId: CoreId, programUri: string): Promise<void> {
     const state = this.requireConnected(session, coreId);
+    state.breakpoints.clear();
     state.loadedSymbols = programUri;
   }
 

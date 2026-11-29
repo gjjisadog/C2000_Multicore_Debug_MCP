@@ -1,3 +1,4 @@
+import { WaveformService } from "../analytics/WaveformService.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { C2000McpConfig } from "../config/config.schema.js";
@@ -428,6 +429,7 @@ export class DebugDaemon {
       collectFailureBundle: input => failureBundles.collect(input),
       createRunBaseline: input => baselines.create(input),
       compareRunWithBaseline: input => baselines.compare(input),
+      waveforms: new WaveformService({ filesystem: this.config.filesystem }),
       verification,
       submitMultiBoardIpcAcceptance: input => this.requireJobEngine().submit({
         planVersion: 1,

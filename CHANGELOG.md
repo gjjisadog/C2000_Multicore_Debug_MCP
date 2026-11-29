@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.26 - 2026-11-29
+
+- Add offline waveform analysis and comparison for saved DLOG and explicit
+  interchange JSON: RMS/ripple/peaks, directional overshoot, observed settling,
+  start/trigger alignment, time-weighted error and threshold verdicts.
+- Export standalone HTML overlays with extrema-preserving display reduction,
+  structured metrics and hash manifests; preserve source/time/evidence identity
+  and enforce read/write roots without touching a target.
+- Add per-core hardware breakpoints at functions, source lines and addresses,
+  with managed listing/removal and physical-session-scoped IDs.
+- Add source stepping into/over/out and bounded run-to-breakpoint capture of
+  PC and selected variables, with explicit PC-match/unavailable attribution.
+- Preserve Flash, lease, core-identity and post-power-cycle startup restrictions;
+  never substitute software breakpoints or replay timed-out execution.
+- Cover the new APIs with host/mock and simulated native DSS tests. Physical
+  CCS/probe/device acceptance remains pending.
+
 ## 0.7.25 - 2026-11-29
 
 - Prevent replaying DSS commands after a response is lost; report whether a

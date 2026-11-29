@@ -1,3 +1,4 @@
+import { dssDebugControlSource } from "./DssDebugControlSource.js";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -62,6 +63,7 @@ let processCleanupHooksInstalled = false;
 export class PersistentDssBridge implements CcsScriptingBridge {
   readonly supportsCcsView = true;
   readonly supportsFirmwareHandoff = true;
+  readonly supportsDebugControl = true;
   readonly supportsPairedFlash = true;
   private readonly launcher: DssServerLauncher;
   private readonly sessions = new Map<string, PersistentBridgeSession>();
@@ -152,7 +154,9 @@ export class PersistentDssBridge implements CcsScriptingBridge {
       }
       const safeResponse = JSON.parse(JSON.stringify(response, (_key, value) =>
         typeof value === "string" ? redact(value) : value)) as Record<string, unknown>;
-      throw new DebugMcpError("DssCommandFailed", String(safeResponse.message ?? "DSS command failed"), {
+      throw new DebugMcpError(
+        ["CoreNotConnected", "CoreNotHalted", "BreakpointNotFound", "DebugControlUnsupported", "DebugControlIncomplete"].includes(String(safeResponse.debugControlCode))
+          ? safeResponse.debugControlCode as import("../utils/errors.js").DebugErrorCode : "DssCommandFailed", String(safeResponse.message ?? "DSS command failed"), {
         command: command.operation,
         coreId: command.coreId,
         coreName: command.coreName,
@@ -473,6 +477,8 @@ function toDssCommand(command: CcsScriptingCommand): Record<string, unknown> {
     ...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs })
   };
   switch (command.operation) {
+    case "debugControl":
+      return { ...base, name: "debugControl", debugRequest: command.debugRequest };
     case "openCcsView":
       return { ...base, name: "openCcsView" };
     case "connect":
@@ -1261,6 +1267,8 @@ function normalizeFlashBanks(flashBanks) {
 
 ${dssProgramLoadHelperSource}
 
+${dssDebugControlSource}
+
 function readCoreRunState(coreId) {
   var session = sessionsByCoreId[String(coreId)];
   if (!session) {
@@ -1292,7 +1300,13 @@ function handleCommand(command) {
     }
   }
   var session = getSessionForCommand(command);
-  if (command.name === "connect") {
+  if (command.name === "debugControl") {
+    try {
+      return { status: "OK", value: withCoreIdentity(command, handleDebugControl(session, command)) };
+    } catch (debugError) {
+      return { status: "FAIL", message: String(debugError).slice(0, 2048), debugControlCode: debugError.debugControlCode };
+    }
+  } else if (command.name === "connect") {
     session.target.connect();
     return { status: "OK", value: withCoreIdentity(command, { connected: true }) };
   } else if (command.name === "disconnect") {
@@ -1307,6 +1321,7 @@ function handleCommand(command) {
   } else if (command.name === "reset") {
     return { status: "OK", value: withCoreIdentity(command, applyTargetReset(session, command.resetType)) };
   } else if (command.name === "load") {
+    clearManagedBreakpoints(session, command.coreId);
     var loadEvidence = pendingFlashLoadEvidence[String(command.coreId)];
     delete pendingFlashLoadEvidence[String(command.coreId)];
     if (loadEvidence) {
@@ -1317,6 +1332,7 @@ function handleCommand(command) {
     var loaded = loadProgramFile(session, command.program, command.binaryLoadAddress, command.limitFlashErase);
     return { status: "OK", value: withCoreIdentity(command, loaded) };
   } else if (command.name === "loadSymbols") {
+    clearManagedBreakpoints(session, command.coreId);
     session.symbol.load(command.program);
     return { status: "OK", value: withCoreIdentity(command, { symbolsLoaded: true, targetMemoryWritten: false }) };
   } else if (command.name === "prepareFirmwareHandoff") {

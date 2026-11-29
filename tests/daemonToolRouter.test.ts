@@ -213,6 +213,10 @@ describe("optional board power-cycle coordination", () => {
     });
     expect(confirmed).toMatchObject({ status: "operator_confirmed", coldStartVerified: false, identityVerificationRequired: true });
     expect(fixture.registry.get("board-a").status).toBe("READY");
+    for (const tool of ["c2000_stepCore", "c2000_runToBreakpoint"]) {
+      await expect(router.invokeTool(tool, { boardId: "board-a", sessionId: "dbg-power", coreId: 0 }))
+        .rejects.toMatchObject({ code: "TargetImageIdentityUnknown" });
+    }
     await expect(router.invokeTool("c2000_launchResidentIpcDebug", { boardId: "board-a" }))
       .rejects.toMatchObject({ code: "TargetImageIdentityUnknown" });
     fixture.store.close();
