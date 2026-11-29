@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.25 - 2026-11-29
+
+- Prevent replaying DSS commands after a response is lost; report whether a
+  command may have reached the target, and reconnect only for a later call.
+- Serialize variable-stream exports and keep export bookkeeping separate
+  from sampling progress and terminal state.
+- Export a fixed sample checkpoint using paginated reads and bounded JSONL
+  chunks, preserving atomic replacement and cleaning up failed writes.
+- Cache prepared SQLite statements and reduce per-sample checkpoint writes
+  while retaining one transaction per sample.
+- Bound local RPC messages, connections and in-flight requests, expire idle
+  connections, and retain capacity accounting for disconnected active work.
+- Replace the synthetic performance loop with measured mock TCP requests,
+  connection counts, latency percentiles and observed process RSS.
+
+Hardware note: host/mock verification only; no new CCS/JTAG or target-timing
+hardware acceptance is claimed.
+
 ## 0.7.24 - 2026-11-26
 
 - Program a single CPU1 or CPU2 image on a dual-core F28P65x through

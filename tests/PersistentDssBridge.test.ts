@@ -649,11 +649,12 @@ describe("PersistentDssBridge", () => {
       coreName: "C28xx_CPU2",
       corePattern: "C28xx_CPU2"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "PersistentChannelDisconnected",
       details: expect.objectContaining({
         host: "127.0.0.1",
         port: cpu2.port,
-        secondError: expect.stringContaining("SyntaxError")
+        requestSent: true,
+        cause: expect.stringContaining("SyntaxError")
       })
     });
   });
@@ -686,7 +687,7 @@ describe("PersistentDssBridge", () => {
       coreName: "C28xx_CPU2",
       corePattern: "C28xx_CPU2"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "PersistentChannelDisconnected",
       details: expect.objectContaining({
         host: "127.0.0.1",
         port: closedPort
@@ -722,11 +723,11 @@ describe("PersistentDssBridge", () => {
       coreName: "C28xx_CPU2",
       corePattern: "C28xx_CPU2"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "PersistentChannelDisconnected",
       details: expect.objectContaining({
         host: "127.0.0.1",
         port: cpu2.port,
-        secondError: expect.stringContaining("PersistentChannelDisconnected")
+        requestSent: true
       })
     });
   });
@@ -760,11 +761,11 @@ describe("PersistentDssBridge", () => {
       coreName: "C28xx_CPU2",
       corePattern: "C28xx_CPU2"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "DssCommandTimeout",
       details: expect.objectContaining({
         host: "127.0.0.1",
         port: cpu2.port,
-        firstError: expect.stringContaining("DssCommandTimeout")
+        requestSent: true
       })
     });
   });
@@ -798,14 +799,14 @@ describe("PersistentDssBridge", () => {
       corePattern: "C28xx_CPU2",
       programUri: "/tmp/cpu2.out"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "DssCommandTimeout",
       details: expect.objectContaining({
         adapterSessionId: "ccs-session-timeout-context",
         coreId: 2,
         coreName: "C28xx_CPU2",
         host: "127.0.0.1",
         port: cpu2.port,
-        firstError: expect.stringContaining("DssCommandTimeout")
+        requestSent: true
       })
     });
   });
@@ -846,7 +847,7 @@ describe("PersistentDssBridge", () => {
       corePattern: "C28xx_CPU2",
       programUri: "/tmp/cpu2.out"
     })).rejects.toMatchObject({
-      code: "PersistentChannelReconnectFailed",
+      code: "DssCommandTimeout",
       details: expect.objectContaining({
         diagnostics: expect.objectContaining({
           pid: 4321,

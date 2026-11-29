@@ -7,8 +7,26 @@ export interface LocalRpcServerOptions {
   host: "127.0.0.1";
   port: number;
   authToken: string;
+  limits?: Partial<LocalRpcLimits>;
   handle(method: DaemonRpcMethod, params: unknown, request: RpcRequest): Promise<unknown>;
 }
+
+export interface LocalRpcLimits {
+  maxMessageBytes: number;
+  maxConnections: number;
+  maxInFlightRequests: number;
+  maxInFlightPerConnection: number;
+  idleTimeoutMs: number;
+}
+
+const DEFAULT_LIMITS: LocalRpcLimits = {
+  maxMessageBytes: 4 * 1024 * 1024,
+  maxConnections: 64,
+  maxInFlightRequests: 64,
+  maxInFlightPerConnection: 8,
+  idleTimeoutMs: 30_000
+};
+const MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
 
 /**
  * Small newline-delimited local RPC server. It intentionally never listens on
@@ -17,8 +35,15 @@ export interface LocalRpcServerOptions {
 export class LocalRpcServer {
   private readonly sockets = new Set<net.Socket>();
   private server?: net.Server;
+  private inFlight = 0;
+  private readonly limits: LocalRpcLimits;
 
-  constructor(private readonly options: LocalRpcServerOptions) {}
+  constructor(private readonly options: LocalRpcServerOptions) {
+    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+    for (const value of Object.values(this.limits)) {
+      if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError("RPC limits must be positive safe integers");
+    }
+  }
 
   async listen(): Promise<{ host: "127.0.0.1"; port: number }> {
     if (this.server) {
@@ -65,20 +90,45 @@ export class LocalRpcServer {
   }
 
   private attach(socket: net.Socket): void {
+    if (this.sockets.size >= this.limits.maxConnections) {
+      socket.destroy();
+      return;
+    }
     this.sockets.add(socket);
     socket.setEncoding("utf8");
     socket.setNoDelay(true);
+    let inFlight = 0;
     let buffer = "";
+    let bufferBytes = 0;
+    const armIdleTimeout = () => socket.setTimeout(this.limits.idleTimeoutMs);
+    armIdleTimeout();
+    socket.on("timeout", () => { if (inFlight === 0) socket.destroy(); });
     socket.on("data", chunk => {
       buffer += chunk;
+      bufferBytes += Buffer.byteLength(chunk);
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newline);
+        const lineBytes = Buffer.byteLength(line);
+        if (lineBytes > this.limits.maxMessageBytes) { socket.destroy(); return; }
         buffer = buffer.slice(newline + 1);
+        bufferBytes -= lineBytes + 1;
         if (line.trim()) {
-          void this.handleLine(socket, line);
+          if (inFlight >= this.limits.maxInFlightPerConnection || this.inFlight >= this.limits.maxInFlightRequests) {
+            socket.destroy();
+            return;
+          }
+          inFlight++;
+          this.inFlight++;
+          // Count disconnected requests until their handlers actually finish.
+          void this.handleLine(socket, line).catch(() => socket.destroy()).finally(() => {
+            inFlight--;
+            this.inFlight--;
+            if (!socket.destroyed && inFlight === 0) armIdleTimeout();
+          });
         }
       }
+      if (bufferBytes > this.limits.maxMessageBytes) socket.destroy();
     });
     socket.once("close", () => this.sockets.delete(socket));
     socket.once("error", () => undefined);
@@ -103,14 +153,21 @@ export class LocalRpcServer {
       response = failureResponse(requestId, error);
     }
     if (!socket.destroyed) {
-      socket.write(stringifyRpcMessage(response));
+      const message = stringifyRpcMessage(response);
+      if (Buffer.byteLength(message) > MAX_RESPONSE_BYTES) { socket.destroy(); return; }
+      // Retain the request slot until the transport flushes or closes.
+      await new Promise<void>(resolve => {
+        const done = () => { socket.off("close", done); resolve(); };
+        socket.once("close", done);
+        socket.write(message, done);
+      });
     }
   }
 }
 
 export class LocalRpcClient {
   constructor(
-    private readonly options: { host: "127.0.0.1"; port: number; authToken: string; timeoutMs?: number }
+    private readonly options: { host: "127.0.0.1"; port: number; authToken: string; timeoutMs?: number; maxResponseBytes?: number }
   ) {}
 
   async request(method: DaemonRpcMethod, params: unknown, timeoutOverrideMs?: number): Promise<unknown> {
@@ -119,6 +176,7 @@ export class LocalRpcClient {
     return new Promise<unknown>((resolve, reject) => {
       const socket = net.createConnection({ host: this.options.host, port: this.options.port });
       let buffer = "";
+      let responseBytes = 0;
       let settled = false;
       let connected = false;
       const finish = (callback: () => void) => {
@@ -149,6 +207,11 @@ export class LocalRpcClient {
       socket.once("end", () => interrupted("end of stream"));
       socket.once("close", () => interrupted("socket closed"));
       socket.on("data", chunk => {
+        responseBytes += Buffer.byteLength(chunk);
+        if (responseBytes > (this.options.maxResponseBytes ?? MAX_RESPONSE_BYTES)) {
+          finish(() => reject(new DebugMcpError("DaemonProtocolError", "Local RPC response exceeds the size limit", { requestSent: connected })));
+          return;
+        }
         buffer += chunk;
         const newline = buffer.indexOf("\n");
         if (newline < 0) return;

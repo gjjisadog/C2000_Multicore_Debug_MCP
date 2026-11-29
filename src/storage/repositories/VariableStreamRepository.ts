@@ -62,17 +62,19 @@ export class VariableStreamRepository {
   }
 
   update(record: VariableStreamRecord): void {
+    // Metadata is immutable; export fields have a separate writer so an older
+    // polling checkpoint cannot undo an export (or vice versa).
     this.store.run(`
       UPDATE variable_streams SET
-        status = ?, stats_json = ?, metadata_json = ?, ended_at = ?, stop_reason = ?,
-        error_json = ?, artifact_bytes = ?, artifact_status = ?, artifact_error_json = ?
+        status = ?, stats_json = ?, ended_at = ?, stop_reason = ?, error_json = ?, artifact_bytes = ?
       WHERE stream_id = ?
-    `, [
-      record.status, JSON.stringify(record.stats), JSON.stringify(record.metadata), record.endedAt ?? null,
-      record.stopReason ?? null, record.error ? JSON.stringify(record.error) : null,
-      record.artifactBytes, record.artifactStatus,
-      record.artifactError ? JSON.stringify(record.artifactError) : null, record.streamId
-    ]);
+    `, [record.status, JSON.stringify(record.stats), record.endedAt ?? null, record.stopReason ?? null,
+      record.error ? JSON.stringify(record.error) : null, record.artifactBytes, record.streamId]);
+  }
+
+  updateArtifact(streamId: string, status: VariableStreamRecord["artifactStatus"], error?: Record<string, unknown>): void {
+    this.store.run("UPDATE variable_streams SET artifact_status = ?, artifact_error_json = ? WHERE stream_id = ?",
+      [status, error ? JSON.stringify(error) : null, streamId]);
   }
 
   appendSample(streamId: string, sample: VariableSample): void {
@@ -84,7 +86,8 @@ export class VariableStreamRepository {
   appendSampleAndUpdate(record: VariableStreamRecord, sample: VariableSample): void {
     this.store.transaction(() => {
       this.appendSample(record.streamId, sample);
-      this.update(record);
+      this.store.run("UPDATE variable_streams SET stats_json = ?, artifact_bytes = ? WHERE stream_id = ?",
+        [JSON.stringify(record.stats), record.artifactBytes, record.streamId]);
     });
   }
 
@@ -97,6 +100,19 @@ export class VariableStreamRepository {
 
   allSamples(streamId: string): VariableSample[] {
     return this.samples(streamId, 0, 100_000);
+  }
+
+  *samplePages(streamId: string, throughSequence: number, pageSize = 256): Generator<VariableSample[]> {
+    let afterSequence = 0;
+    while (afterSequence < throughSequence) {
+      const page = this.store.all<{ sample_json: string }>(
+        "SELECT sample_json FROM variable_stream_samples WHERE stream_id = ? AND sequence > ? AND sequence <= ? ORDER BY sequence LIMIT ?",
+        [streamId, afterSequence, throughSequence, pageSize]
+      ).map(row => JSON.parse(row.sample_json) as VariableSample);
+      if (page.length === 0) break;
+      afterSequence = page[page.length - 1]!.sequence;
+      yield page;
+    }
   }
 
   markInterruptedOnStartup(): string[] {

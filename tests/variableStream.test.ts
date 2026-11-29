@@ -312,6 +312,56 @@ describe("slow variable stream contracts", () => {
     fixture.close();
   });
 
+  it("serializes exports and preserves polling and terminal checkpoints during a paused export", async () => {
+    let entered!: () => void;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    class PausedWriter extends AtomicArtifactWriter {
+      private first = true;
+      override async ensureDirectory(directory: string): Promise<void> {
+        if (this.first) { this.first = false; entered(); await gate; }
+        await super.ensureDirectory(directory);
+      }
+    }
+    const fixture = await createFixture({ writer: new PausedWriter() });
+    const started = await fixture.service.start(startInput({ maxSamples: 100, durationMs: 1000 }));
+    const identity = identityOf(started);
+    const exporting = fixture.service.export(identity);
+    try {
+      await blocked;
+      await vi.waitFor(() => expect(fixture.streams.get(String(started.streamId))!.stats.totalSamples).toBeGreaterThan(1));
+      const stopping = fixture.service.stop(identity);
+      await vi.waitFor(() => expect(fixture.streams.get(String(started.streamId))!.status).toBe("STOPPED"));
+      const checkpoint = fixture.streams.get(String(started.streamId))!;
+      release();
+      await exporting;
+      const stopped = await stopping;
+      expect(stopped).toMatchObject({ status: "STOPPED", stats: checkpoint.stats, artifactStatus: "EXPORTED" });
+      const manifest = JSON.parse(await readFile(path.join(checkpoint.artifactDirectory, "manifest.json"), "utf8"));
+      expect(manifest.completeness.status).toBe("INCOMPLETE");
+      const samples = (await readFile(path.join(checkpoint.artifactDirectory, "variables.jsonl"), "utf8")).trim().split("\n");
+      expect(samples).toHaveLength(checkpoint.stats.totalSamples);
+    } finally { release(); await exporting; await fixture.service.stopAll(); fixture.close(); }
+  });
+
+  it("paginates a fixed sample snapshot without including later samples", async () => {
+    const fixture = await createFixture();
+    try {
+      const started = await fixture.service.start(startInput({ maxSamples: 1, durationMs: 50 }));
+      await fixture.waitTerminal(started);
+      const streamId = String(started.streamId);
+      const [sample] = fixture.streams.allSamples(streamId);
+      for (let sequence = 2; sequence <= 520; sequence++) fixture.streams.appendSample(streamId, { ...sample!, sequence });
+      const pages = fixture.streams.samplePages(streamId, 519);
+      expect(pages.next().value).toHaveLength(256);
+      fixture.streams.appendSample(streamId, { ...sample!, sequence: 521 });
+      const rest = [...pages];
+      expect(rest.map(page => page.length)).toEqual([256, 7]);
+      expect(rest.at(-1)!.at(-1)!.sequence).toBe(519);
+    } finally { fixture.close(); }
+  });
+
   it("limits a board to one active stream", async () => {
     const fixture = await createFixture({ delayMs: 10 });
     const started = await fixture.service.start(startInput({ maxSamples: 100, durationMs: 1000 }));

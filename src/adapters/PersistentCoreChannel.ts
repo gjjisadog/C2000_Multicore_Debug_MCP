@@ -32,7 +32,7 @@ export class PersistentCoreChannel {
 
   execute(command: Record<string, unknown>, timeoutMs: number): Promise<Record<string, any>> {
     if (this.closing) return Promise.reject(this.error("PersistentChannelDisconnected", "DSS channel is closing"));
-    const operation = async () => this.executeWithReconnect(command, timeoutMs);
+    const operation = async () => this.executeOnce(command, timeoutMs);
     const result = this.queue.then(operation, operation);
     this.queue = result.catch(() => undefined);
     return result;
@@ -44,63 +44,74 @@ export class PersistentCoreChannel {
     this.destroy(this.error("PersistentChannelDisconnected", "DSS channel closed"));
   }
 
-  private async executeWithReconnect(command: Record<string, unknown>, timeoutMs: number) {
+  private async executeOnce(command: Record<string, unknown>, timeoutMs: number) {
     try {
       return await this.send(command, timeoutMs);
-    } catch (firstError) {
-      if (this.closing) throw firstError;
-      this.destroy(firstError);
-      try {
-        return await this.send(command, timeoutMs);
-      } catch (secondError) {
-        throw this.error("PersistentChannelReconnectFailed", "DSS channel reconnect failed", {
-          firstError: String(firstError), secondError: String(secondError)
-        });
-      }
+    } catch (error) {
+      // Once bytes may have reached DSS, the hardware outcome is unknown.
+      // Drop the transport; only a subsequent explicit command may reconnect.
+      this.destroy(error);
+      throw error;
     }
   }
 
   private async send(command: Record<string, unknown>, timeoutMs: number): Promise<Record<string, any>> {
-    await this.connect();
+    const deadline = Date.now() + timeoutMs;
+    await this.connect(timeoutMs);
     const requestId = ++this.requestId;
-    const payload = { ...command, requestId, coreId: this.options.coreId, coreName: this.options.coreName };
+    const payload = JSON.stringify({ ...command, requestId, coreId: this.options.coreId, coreName: this.options.coreName });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(requestId);
-        reject(this.error("DssCommandTimeout", "Timed out waiting for DSS response", { requestId, timeoutMs, operation: command.name }));
-      }, timeoutMs);
+        reject(this.error("DssCommandTimeout", "Timed out waiting for DSS response; execution outcome is unknown", {
+          requestId, timeoutMs, operation: command.name, requestSent: true
+        }));
+      }, Math.max(1, deadline - Date.now()));
       this.pending.set(requestId, { resolve, reject, timer });
-      this.socket!.write(`${JSON.stringify(payload)}\n`, error => {
-        if (!error) return;
-        clearTimeout(timer);
-        this.pending.delete(requestId);
-        reject(error);
+      this.socket!.write(`${payload}\n`, error => {
+        if (error) this.destroy(this.error("PersistentChannelDisconnected", "DSS write failed; execution outcome is unknown", {
+          requestSent: true, cause: String(error)
+        }));
       });
     });
   }
 
-  private async connect(): Promise<void> {
+  private async connect(timeoutMs: number): Promise<void> {
     if (this.socket && !this.socket.destroyed) return;
     if (this.connecting) return this.connecting;
     this.connecting = new Promise<void>((resolve, reject) => {
       const socket = net.createConnection({ host: this.options.host, port: this.options.port });
-      const fail = (error: unknown) => { socket.destroy(); reject(error); };
+      const fail = (cause: unknown) => {
+        clearTimeout(timer);
+        socket.destroy();
+        reject(this.error("PersistentChannelDisconnected", "Unable to connect to DSS", { requestSent: false, cause: String(cause) }));
+      };
+      const timer = setTimeout(() => fail("connection deadline exceeded"), timeoutMs);
       socket.once("error", fail);
       socket.once("connect", () => {
+        clearTimeout(timer);
         socket.off("error", fail);
         this.socket = socket;
+        this.buffer = "";
         this.connections++;
-        socket.on("data", chunk => this.onData(chunk));
-        socket.on("error", error => this.destroy(error));
-        socket.on("close", () => this.destroy(this.error("PersistentChannelDisconnected", "DSS socket disconnected")));
+        socket.setEncoding("utf8");
+        socket.setNoDelay(true);
+        socket.on("data", chunk => { if (this.socket === socket) this.onData(String(chunk)); });
+        const disconnected = () => {
+          if (this.socket === socket) this.destroy(this.error("PersistentChannelDisconnected", "DSS socket disconnected; execution outcome is unknown", {
+            requestSent: this.pending.size > 0
+          }));
+        };
+        socket.on("error", disconnected);
+        socket.on("end", disconnected);
+        socket.on("close", disconnected);
         resolve();
       });
     }).finally(() => { this.connecting = undefined; });
     return this.connecting;
   }
 
-  private onData(chunk: Buffer): void {
-    this.buffer += chunk.toString("utf8");
+  private onData(chunk: string): void {
+    this.buffer += chunk;
     for (let index = this.buffer.indexOf("\n"); index >= 0; index = this.buffer.indexOf("\n")) {
       const line = this.buffer.slice(0, index);
       this.buffer = this.buffer.slice(index + 1);
@@ -116,10 +127,12 @@ export class PersistentCoreChannel {
         else this.pending.clear();
         clearTimeout(pending.timer);
         if (response.coreId !== undefined && (response.coreId !== this.options.coreId || response.coreName !== this.options.coreName)) {
-          pending.reject(this.error("CoreIdentityMismatch", "Persistent channel response core identity mismatch", { response }));
+          pending.reject(this.error("CoreIdentityMismatch", "Persistent channel response core identity mismatch", { response, requestSent: true }));
         } else pending.resolve(response);
       } catch (error) {
-        this.destroy(error);
+        this.destroy(this.error("PersistentChannelDisconnected", "Invalid DSS response; execution outcome is unknown", {
+          requestSent: true, cause: String(error)
+        }));
       }
     }
   }
@@ -127,6 +140,7 @@ export class PersistentCoreChannel {
   private destroy(error: unknown): void {
     const socket = this.socket;
     this.socket = undefined;
+    this.buffer = "";
     socket?.destroy();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);

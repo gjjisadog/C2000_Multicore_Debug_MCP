@@ -638,6 +638,36 @@ npm run doctor
 
 `npm run build` first type-checks production sources with the pinned TypeScript CLI (`lib/_tsc.js`), then invokes esbuild for the proxy, daemon, board-worker, CAN-worker, and installer entrypoints. It emits CommonJS self-contained bundles under `dist/src/` plus the required `better_sqlite3.node` and Koffi binding. `npm run typecheck` is also available as a standalone quality gate. If build fails after a partial `node_modules`, reinstall with `npm ci`. The exact Node `22.12.0` runtime is required only for the Windows release build (`C2000_FIXED_RUNTIME_BUILD=1`); source developers may use the supported developer engine range.
 
+## Host performance and transport behavior
+
+`npm run benchmark:debug` measures real loopback TCP requests against a mock
+server, using the same read command with a fresh connection or a persistent
+DSS channel. It reports measured connection/command counts, latency p50/p95/p99,
+and observed process RSS. Set `C2000_BENCHMARK_ITERATIONS` (10–100000; default
+200) to change the run length. Results are host/mock evidence; they include the
+mock server and are not measurements of CCS, JTAG, or MCU timing.
+
+If a DSS connection fails after a command was sent, its hardware outcome is
+unknown. The channel reports the failure with `requestSent: true` and does not
+replay the command. A later explicit call opens a new connection; inspect target
+state before deciding whether to repeat an operation. Connection failures before
+sending are marked `requestSent: false`.
+
+The local daemon RPC accepts requests up to 4 MiB, 64 open connections, 64 active
+requests globally, and 8 per connection. Idle connections expire after 30 seconds;
+active operations are allowed to finish. Requests remain counted while their
+handlers run even if their clients disconnect. Oversized frames and excess
+connections/requests close the affected connection. Responses are limited to
+128 MiB. Request, connection, concurrency, and idle limits can be overridden
+through `LocalRpcServerOptions.limits` when embedding the server; they are not
+configuration-file settings.
+
+Variable-stream export takes a fixed sample checkpoint, reads pages of up to 256
+samples, and writes JSONL in approximately 64 KiB chunks to an atomic temporary
+file. Exports of the same stream are serialized. Sampling checkpoints still
+commit each sample and its statistics in one transaction; export bookkeeping
+cannot overwrite sampling progress or terminal state.
+
 ## Start
 
 Mock mode:
