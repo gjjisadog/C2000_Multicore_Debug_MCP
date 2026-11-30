@@ -648,7 +648,7 @@ export class DebugWorkflowService {
           : "Firmware-owned CPU2 boot starts with a post-load CPU1-only restart; CPU2 is not reset before handoff.")
         : await this.manager.resetCores(input.sessionId, coreIds, input.resetType as ResetType);
       performedSteps.push(runPlan.releaseCpu2BeforeCpu1 ? "skipResetBeforeFirmwareHandoff" : "resetCores");
-      assertBatchSucceeded("resetCores", reset);
+      assertBatchSucceeded("resetCores", reset, input.cpu2CoreId);
     }
     const cpu1Program = {
       coreId: input.cpu1CoreId,
@@ -763,6 +763,7 @@ export class DebugWorkflowService {
       };
     }
     let cpu2Release: ToolResult | undefined;
+    let cpu2HandoffPreparation: ToolResult | undefined;
     let postLoadReset: ToolResult | undefined;
     let postLoadHalt: ToolResult;
     let systemResetFreshness: ToolResult | undefined;
@@ -785,11 +786,10 @@ export class DebugWorkflowService {
       }
     }
     if (runPlan.releaseCpu2BeforeCpu1) {
-      // Normally disconnect CPU2 immediately: firmware may already hold it in
-      // reset. The explicit System Reset experiment instead requires a readable,
-      // halted pair before reset. All operations after disconnect stay CPU1-only.
+      // CPU2 may be held in reset. Halt and inspect only CPU1 here, while
+      // the DSS connections are still intact.
       setStage("cpu2-connect-initialization-disable");
-      const preparation = await this.manager.prepareFirmwareHandoff(input.sessionId, input.cpu2CoreId);
+      cpu2HandoffPreparation = await this.manager.prepareFirmwareHandoff(input.sessionId, input.cpu2CoreId);
       performedSteps.push("disableCpu2ConnectInitialization");
       if (systemResetRequested) {
         setStage("system-reset-preparation");
@@ -802,23 +802,18 @@ export class DebugWorkflowService {
         setStage("system-reset-before-cpu2-disconnect");
         const resetResult = await this.manager.resetCore(input.sessionId, input.cpu1CoreId, "system");
         postLoadReset = { ...resetResult, phase: "before-cpu2-disconnect", authorized: true,
-          preparation: [cpu1Preparation, preparation], before,
+          preparation: [cpu1Preparation, cpu2HandoffPreparation], before,
           affectsPeripheralAndProtectionState: true, physicalColdStartVerified: false };
         if (!resetResult.connected || resetResult.state !== "Halted") {
           throw new DebugMcpError("StartupContractInvalid", "System Reset did not leave CPU1 connected and halted", { postLoadReset });
         }
         performedSteps.push("systemResetBeforeCpu2Disconnect");
+        postLoadHalt = resetResult;
+      } else {
+        setStage("post-load-halt");
+        postLoadHalt = await this.manager.haltCore(input.sessionId, input.cpu1CoreId);
+        performedSteps.push("haltCpu1AfterLoad");
       }
-      setStage("cpu2-release");
-      cpu2Release = {
-        preparation,
-        disconnected: await this.manager.disconnectTarget(input.sessionId, input.cpu2CoreId),
-        mode: "disconnect-before-cpu1"
-      };
-      performedSteps.push("disconnectCpu2BeforeCpu1");
-      setStage("post-load-halt");
-      postLoadHalt = await this.manager.haltCore(input.sessionId, input.cpu1CoreId);
-      performedSteps.push("haltCpu1AfterLoad");
     } else {
       setStage("post-load-halt");
       postLoadHalt = await this.manager.haltCores(input.sessionId, coreIds);
@@ -836,6 +831,15 @@ export class DebugWorkflowService {
       { coreId: input.cpu2CoreId, outPath: input.cpu2OutPath }
     ], artifactPreflight, input.programPreparation === "symbols-only" ? load.results : undefined);
     performedSteps.push("checkElfFreshness");
+    if (runPlan.releaseCpu2BeforeCpu1) {
+      setStage("cpu2-release");
+      cpu2Release = {
+        preparation: cpu2HandoffPreparation,
+        disconnected: await this.manager.disconnectTarget(input.sessionId, input.cpu2CoreId),
+        mode: "disconnect-before-cpu1"
+      };
+      performedSteps.push("disconnectCpu2BeforeCpu1");
+    }
     if (runPlan.releaseCpu2BeforeCpu1 && !systemResetRequested) {
       // The CPU2 Flash plugin may leave CPU1 at a loader PC in shared RAM.
       // Never resume that PC. Only CPU1 is restarted; it owns CPU2 boot. This
@@ -1244,7 +1248,7 @@ export class DebugWorkflowService {
         ? skippedResetBatch(input.sessionId, coreIds, input.resetType as ResetType, "Firmware-owned CPU2 boot starts with a post-load CPU1-only restart; CPU2 is not reset before handoff.")
         : await this.manager.resetCores(input.sessionId, coreIds, input.resetType as ResetType);
       performedSteps.push(firmwareOwned ? "skipResetBeforeFirmwareHandoff" : "resetCores");
-      assertBatchSucceeded("resetCores", reset);
+      assertBatchSucceeded("resetCores", reset, input.cpu2CoreId);
 
       workflowStage = "program-load";
       const load = await this.manager.loadPrograms(input.sessionId, [
@@ -1272,22 +1276,15 @@ export class DebugWorkflowService {
       let postLoadReset: ToolResult | undefined;
       let postLoadResetHalt: ToolResult | undefined;
       let cpu2Release: ToolResult | undefined;
+      let cpu2HandoffPreparation: ToolResult | undefined;
       let applicationEntry: ApplicationEntryCheck | undefined;
       const postLoadBoot = input.postLoadBoot;
       if (postLoadBoot?.releaseCpu2BeforeCpu1) {
-        // Disconnect CPU2 immediately after both images are loaded.  CPU2 may
-        // be in a firmware-owned reset/wait-boot state, so no post-load halt
-        // or snapshot is allowed to touch it before CPU1 starts.
+        // CPU2 may already be in reset/wait-boot. Use CPU1 for post-load
+        // evidence and collect it before disconnecting CPU2.
         workflowStage = "cpu2-connect-initialization-disable";
-        const preparation = await this.manager.prepareFirmwareHandoff(input.sessionId, input.cpu2CoreId);
+        cpu2HandoffPreparation = await this.manager.prepareFirmwareHandoff(input.sessionId, input.cpu2CoreId);
         performedSteps.push("disableCpu2ConnectInitialization");
-        workflowStage = "cpu2-release";
-        cpu2Release = {
-          preparation,
-          disconnected: await this.manager.disconnectTarget(input.sessionId, input.cpu2CoreId),
-          mode: "disconnect-before-cpu1"
-        };
-        performedSteps.push("disconnectCpu2BeforeCpu1");
         workflowStage = "post-load-halt";
         postLoadHalt = await this.manager.haltCore(input.sessionId, input.cpu1CoreId);
         performedSteps.push("haltCpu1AfterLoad");
@@ -1301,7 +1298,7 @@ export class DebugWorkflowService {
         workflowStage = "post-load-reset";
         postLoadReset = await this.manager.resetCores(input.sessionId, coreIds, postLoadBoot.resetType as ResetType);
         performedSteps.push("resetCoresAfterLoad");
-        assertBatchSucceeded("resetCoresAfterLoad", postLoadReset);
+        assertBatchSucceeded("resetCoresAfterLoad", postLoadReset, input.cpu2CoreId);
         postLoadResetHalt = await this.manager.haltCores(input.sessionId, coreIds);
         performedSteps.push("haltCoresAfterPostLoadReset");
         assertBatchSucceeded("haltCoresAfterPostLoadReset", postLoadResetHalt);
@@ -1320,6 +1317,13 @@ export class DebugWorkflowService {
       const runCpu1 = postLoadBoot?.runCpu1 ?? input.runCpu1;
       const runCpu2 = postLoadBoot?.runCpu2 ?? input.runCpu2;
       if (postLoadBoot?.releaseCpu2BeforeCpu1) {
+        workflowStage = "cpu2-release";
+        cpu2Release = {
+          preparation: cpu2HandoffPreparation,
+          disconnected: await this.manager.disconnectTarget(input.sessionId, input.cpu2CoreId),
+          mode: "disconnect-before-cpu1"
+        };
+        performedSteps.push("disconnectCpu2BeforeCpu1");
         // Firmware owns CPU2 boot. A system reset may hold CPU2 in reset, so do
         // not reset/halt/read that core again until CPU1 has released it.
         let preparation: ToolResult | undefined;
@@ -2332,13 +2336,19 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function assertBatchSucceeded(label: string, result: ToolResult): void {
+function assertBatchSucceeded(label: string, result: ToolResult, cpu2ResetCoreId?: CoreId): void {
   const failed = Array.isArray(result.results)
     ? (result.results as ToolResult[]).filter(item => item.success !== true)
     : [];
   if (failed.length > 0) {
+    const cpu2HeldInReset = failed.some(item => item.coreId === cpu2ResetCoreId &&
+      /held in reset/i.test(item.error?.message ?? ""));
     throw new DebugMcpError("BatchOperationFailed", `${label} failed for ${failed.length} item(s)`, {
-      failed
+      failed,
+      ...(cpu2HeldInReset ? {
+        diagnosisCode: "CPU2_HELD_IN_RESET",
+        nextAction: "For CPU1-only firmware, launch only CPU1. If CPU1 firmware owns physical CPU2 boot, use runMode=cpu1_boots_cpu2."
+      } : {})
     });
   }
 }

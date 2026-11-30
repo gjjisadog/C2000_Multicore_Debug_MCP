@@ -159,6 +159,26 @@ async function fixture(options: { cpu2Map?: string; cpu1Map?: string } = {}) {
 }
 
 describe("F28P65x paired Flash programming contract", () => {
+  test.each(["batch", "same-image", "separate"])("rejects conflicting Flash writes via %s program loads", async mode => {
+    const appFlash = "MEMORY CONFIGURATION\n  APP_FLASH  00088000  00031ffe  00021767  00010897  RWIX";
+    const { adapter, handlers, input } = await fixture({ cpu1Map: appFlash, cpu2Map: FLASH_CPU1_MAP });
+    const cpu1 = { coreId: 0, programUri: input.cpu1OutPath, loadPolicy: "always" as const, allowDestructiveFlashReload: false };
+    const cpu2 = { ...cpu1, coreId: 2, programUri: mode === "same-image" ? input.cpu1OutPath : input.cpu2OutPath };
+    const separateLoads = mode === "separate";
+    if (separateLoads) {
+      expect(await handlers.loadProgram({ sessionId: input.sessionId, ...cpu1 })).toMatchObject({ success: true });
+    }
+    const result = separateLoads
+      ? await handlers.loadProgram({ sessionId: input.sessionId, ...cpu2 })
+      : await handlers.loadPrograms({ sessionId: input.sessionId, programs: [cpu1, cpu2] });
+    expect(result).toMatchObject({ success: false, error: { code: "PairedFlashMapInvalid", details: {
+      overlap: mode === "same-image" ? [0, 1] : [0],
+      targetMemoryWritten: false, nextAction: expect.stringContaining("CPU1 only")
+    } } });
+    expect(adapter.events.filter(event => event.startsWith("load:") || event.startsWith("prepareFlashLoad:")))
+      .toEqual(separateLoads ? ["load:0"] : []);
+  });
+
   test("burns explicitly paired images with different names without starting firmware", async () => {
     const cpu1Map = `${FLASH_CPU1_MAP}\nGLOBAL SYMBOLS: SORTED BY Symbol Address\n00008000 unrelated`;
     const { adapter, manager, input } = await fixture({ cpu1Map });

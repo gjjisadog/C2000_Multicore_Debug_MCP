@@ -1603,8 +1603,8 @@ describe("tool handlers", () => {
       "load:0:cpu1.out",
       "load:2:cpu2.out",
       "prepare-firmware-handoff:2",
-      "disconnect:2",
       "halt:0",
+      "disconnect:2",
       "reset:0:restart",
       "run:0",
       "connect:2"
@@ -2396,8 +2396,8 @@ describe("tool handlers", () => {
       "load:0:cpu1.out",
       "load:2:cpu2.out",
       "prepare-firmware-handoff:2",
-      "disconnect:2",
       "halt:0",
+      "disconnect:2",
       "reset:0:restart",
       "run:0",
       "connect:2"

@@ -19,11 +19,14 @@ class StartupAdapter extends MockDebugAdapter {
   fail?: "prepare" | "cpu1-prepare" | "post-load-reset";
   stayInBootRom = false;
   failCpu2Pc = false;
+  failHaltAfterDisconnect = false;
+  cpu2HeldInReset = false;
   gateFailure?: "stale" | "app-init" | "logic" | "mirror" | "unsafe" | "armed-read" | "fenced";
   gateLogic = 0;
   gateMirrorReads = 0;
   private handedOff = false;
   private applicationStarted = false;
+  private cpu2Disconnected = false;
 
   override async prepareFirmwareHandoff(session: AdapterSession, coreId: CoreId) {
     this.events.push(`prepare:${coreId}`);
@@ -35,6 +38,7 @@ class StartupAdapter extends MockDebugAdapter {
   }
   override async reset(session: AdapterSession, coreId: CoreId, type: ResetType) {
     this.events.push(`reset:${coreId}:${type}`);
+    if (coreId === 2 && this.cpu2HeldInReset) throw new DebugMcpError("DssCommandFailed", "Device is held in reset");
     if (this.handedOff && this.fail === "post-load-reset") {
       throw new DebugMcpError("DssCommandFailed", "post-load reset failed");
     }
@@ -44,10 +48,12 @@ class StartupAdapter extends MockDebugAdapter {
   override async connect(session: AdapterSession, coreId: CoreId) {
     this.events.push(`connect:${coreId}`);
     await super.connect(session, coreId);
+    if (coreId === 2) this.cpu2Disconnected = false;
   }
   override async disconnect(session: AdapterSession, coreId: CoreId) {
     this.events.push(`disconnect:${coreId}`);
     await super.disconnect(session, coreId);
+    if (coreId === 2) this.cpu2Disconnected = true;
   }
   override async run(session: AdapterSession, coreId: CoreId) {
     this.events.push(`run:${coreId}`);
@@ -56,6 +62,9 @@ class StartupAdapter extends MockDebugAdapter {
   }
   override async halt(session: AdapterSession, coreId: CoreId) {
     this.haltedCores.push(coreId);
+    if (coreId === 0 && this.cpu2Disconnected && this.failHaltAfterDisconnect) {
+      throw new DebugMcpError("DssCommandFailed", "Target is not connected");
+    }
     await super.halt(session, coreId);
   }
   override async readPc(session: AdapterSession, coreId: CoreId) {
@@ -152,6 +161,32 @@ async function systemResetFixture() {
 }
 
 describe("post-load reset and firmware-owned handoff", () => {
+  test.each(["ipc", "reload"])("%s halts CPU1 before detaching CPU2", async mode => {
+    const { adapter, handlers, input } = await fixture();
+    adapter.failHaltAfterDisconnect = true;
+    const result = mode === "ipc" ? await handlers.runIpcAcceptance(input) : await handlers.runReloadAndDiagnose({
+      ...input, postLoadBoot: {
+        resetType: "restart", releaseCpu2BeforeCpu1: true, runCpu1: true, runCpu2: false, cpu1SettleMs: 0
+      }
+    });
+    expect(result.success).toBe(true);
+    expect(result.performedSteps.indexOf("haltCpu1AfterLoad"))
+      .toBeLessThan(result.performedSteps.indexOf("disconnectCpu2BeforeCpu1"));
+  });
+
+  test("debugger-owned startup explains CPU2 held in reset and stops before run", async () => {
+    const { adapter, handlers, input } = await fixture();
+    adapter.cpu2HeldInReset = true;
+    const result = await handlers.runIpcAcceptance({
+      ...input, runSequence: { runMode: "debugger_runs_both" }
+    });
+    expect(result).toMatchObject({ success: false, error: { code: "BatchOperationFailed", details: {
+      workflowStage: "reset", diagnosisCode: "CPU2_HELD_IN_RESET",
+      nextAction: expect.stringContaining("CPU1-only")
+    } } });
+    expect(adapter.events).toEqual(["reset:0:cpu", "reset:2:cpu"]);
+  });
+
   test("runtime startup without IPC conditions leaves readiness unevaluated", async () => {
     const { adapter, handlers, input } = await fixture();
     const { ipcReadyExpressions: _unused, ...withoutConditions } = input;

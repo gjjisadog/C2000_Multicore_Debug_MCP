@@ -1623,6 +1623,12 @@ Use `c2000_loadProgram` with one `programUri` and one `coreId`, including on a
 dual-core F28P65x. Open the `debug.program` capability on the agent surface.
 Create a debug session for the board and connect the target core.
 
+For firmware that links both virtual CPU modules into one CPU1 image, create
+the session with CPU1 only, program that image once on core 0, and reset/run
+core 0. Use the dual-core IPC workflows for builds with a physical CPU2
+application. If MCP reports `CPU2_HELD_IN_RESET`, check the firmware's startup
+contract before choosing a physical CPU2 run mode.
+
 - CPU1 (`coreId: 0`) accepts a single `.out`, `.hex`, or raw `.bin`.
 - CPU2 (`coreId: 2`) uses linker-map evidence for `.out`. For `.hex` or
   `.bin`, supply `flashBanks` with the complete set of Flash banks assigned to
@@ -1631,6 +1637,9 @@ Create a debug session for the board and connect the target core.
 - A raw `.bin` requires `binaryLoadAddress` in C28x **16-bit word addresses**.
   A `.hex` uses addresses stored in the file. Both formats report
   `symbolsLoaded: false`.
+
+Program-load preflight rejects CPU1/CPU2 Flash bank overlap when it can
+establish the conflict from map or bank evidence in the current session.
 
 For example, program one CPU1 binary starting at word address `0x80000`
 by calling `c2000_loadProgram`:

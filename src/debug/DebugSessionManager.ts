@@ -43,7 +43,8 @@ import { normalizeProgramUri, normalizeWorkspacePath } from "../utils/pathUtils.
 import { assertCoreIsolation, CHECKED_PEER_FIELDS, type MulticoreSnapshotLike } from "./isolationAssertions.js";
 import { buildRunPauseAcceptanceSummary } from "./runPauseAcceptance.js";
 import { flashOwnershipActionsForMap, mapPathForProgram, mergeOwnershipActions, ownershipActionsForMap, parseLinkerMap,
-  normalizeF28P65xFlashBanks, type RamOwnershipAction } from "../hardware/mapOwnership.js";
+  normalizeF28P65xFlashBanks, F28P65X_FLASH_BANK_COUNT, F28P65X_FLASH_FIRST_WORD_ADDRESS,
+  F28P65X_FLASH_BANK_WORDS, type RamOwnershipAction } from "../hardware/mapOwnership.js";
 import { resolveCpu2FaultEvidenceOptions, resolveDiagnosticsDefaults, type DiagnosticsDefaults } from "./defaultDiagnostics.js";
 import { valuesEqual } from "../utils/expressionMatch.js";
 import { sleep } from "../utils/async.js";
@@ -709,9 +710,11 @@ export class DebugSessionManager {
     fallbackGsRegions?: number[],
     allowDestructiveFlashReload = false
   ): Promise<LoadedProgramInfo> {
-    return this.exclusive(sessionId, async () => this.loadProgramWithMapUnlocked(sessionId, {
-      coreId, programUri, mapUri, ramOwnershipPolicy, fallbackGsRegions, allowDestructiveFlashReload
-    }));
+    return this.exclusive(sessionId, async () => {
+      const program = { coreId, programUri, mapUri, ramOwnershipPolicy, fallbackGsRegions, allowDestructiveFlashReload };
+      await this.assertDisjointFlashBanks(sessionId, [program]);
+      return this.loadProgramWithMapUnlocked(sessionId, program);
+    });
   }
 
   private async loadProgramWithMapUnlocked(
@@ -1410,7 +1413,8 @@ export class DebugSessionManager {
       const overlap = cpu1Banks.filter(bank => cpu2Banks.includes(bank));
       if (!cpu1Banks.length || !cpu2Banks.length || overlap.length) {
         throw new DebugMcpError("PairedFlashMapInvalid", "Paired Flash maps need disjoint, nonempty bank sets", {
-          sessionId, cpu1Banks, cpu2Banks, overlap, targetMemoryWritten: false
+          sessionId, cpu1Banks, cpu2Banks, overlap, targetMemoryWritten: false,
+          ...(overlap.length ? { nextAction: "For a single CPU1 Flash image, use c2000_loadProgram on CPU1 only." } : {})
         });
       }
       await Promise.all([access(this.normalizeArtifactUri(cpu1.programUri)), access(this.normalizeArtifactUri(cpu2.programUri))]);
@@ -1523,7 +1527,9 @@ export class DebugSessionManager {
           }
         );
       }
-      await this.assertProgramLoadConnectivity(sessionId, programs);
+      const targetLoads = await this.programsForTargetLoad(sessionId, programs);
+      await this.assertDisjointFlashBanks(sessionId, targetLoads);
+      await this.assertProgramLoadConnectivity(sessionId, targetLoads);
       const results: BatchItemResult[] = [];
       for (const program of programs) {
         try {
@@ -1560,6 +1566,57 @@ export class DebugSessionManager {
     });
   }
 
+  private async assertDisjointFlashBanks(sessionId: string, programs: LoadProgramRequest[]): Promise<void> {
+    const cpu1 = programs.filter(program => program.coreId === F28P65X_CPU1_CORE_ID);
+    const cpu2 = programs.filter(program => program.coreId === F28P65X_CPU2_CORE_ID);
+    if (cpu1.length === 0 && cpu2.length === 0) return;
+    for (const [coreId, requests] of [[F28P65X_CPU1_CORE_ID, cpu1], [F28P65X_CPU2_CORE_ID, cpu2]] as const) {
+      if (requests.length > 0) continue;
+      const resident = this.loadedPrograms.getProgrammed(sessionId, coreId);
+      if (resident) requests.push(resident);
+    }
+    if (cpu1.length === 0 || cpu2.length === 0) return;
+
+    const readBanks = async (program: LoadProgramRequest) => {
+      if (program.flashBanks?.length) return program.flashBanks;
+      const mapPath = program.mapUri === undefined
+        ? mapPathForProgram(this.normalizeArtifactUri(program.programUri))
+        : this.normalizeArtifactUri(program.mapUri);
+      if (!mapPath) return [];
+      try {
+        const map = parseLinkerMap(await readFile(mapPath, "utf8"), { coreId: program.coreId, mapPath });
+        const banks = map.usedFlashBanks.map(region => region.bankIndex);
+        // Custom linker regions such as APP_FLASH can span more than one bank.
+        for (const region of map.memoryRegions) {
+          if (region.used === 0 || !/(?:^|_)FLASH(?:_|$)/i.test(region.name) ||
+              map.usedFlashBanks.some(bank => bank.name === region.name)) continue;
+          const sections = map.sections.filter(section => section.memoryRegion === region.name && section.length > 0);
+          for (let bank = 0; bank < F28P65X_FLASH_BANK_COUNT; bank++) {
+            const start = F28P65X_FLASH_FIRST_WORD_ADDRESS + bank * F28P65X_FLASH_BANK_WORDS;
+            if ((sections.length > 0 ? sections : [region]).some(range =>
+              range.origin < start + F28P65X_FLASH_BANK_WORDS && range.origin + range.length > start)) {
+              banks.push(bank);
+            }
+          }
+        }
+        return banks;
+      } catch {
+        // Missing evidence stays with the existing per-image load validation.
+        return [];
+      }
+    };
+    const [cpu1Banks, cpu2Banks] = await Promise.all([
+      Promise.all(cpu1.map(readBanks)), Promise.all(cpu2.map(readBanks))
+    ]);
+    const overlap = [...new Set(cpu1Banks.flat())].filter(bank => cpu2Banks.some(banks => banks.includes(bank)));
+    if (overlap.length > 0) {
+      throw new DebugMcpError("PairedFlashMapInvalid", "CPU1 and CPU2 Flash images use the same bank", {
+        sessionId, overlap, targetMemoryWritten: false,
+        nextAction: "For a single CPU1 Flash image, use c2000_loadProgram on CPU1 only. For two Flash images, use disjoint banks."
+      });
+    }
+  }
+
   /**
    * Read connectivity for the whole target-load batch before the first load.
    * This prevents a connected CPU1 image from being programmed when CPU2 is
@@ -1567,7 +1624,7 @@ export class DebugSessionManager {
    * connect-next action instead of a late per-item failure.
    */
   private async assertProgramLoadConnectivity(sessionId: string, programs: LoadProgramRequest[]): Promise<void> {
-    const targetCoreIds = await this.targetCoreIdsForProgramLoad(sessionId, programs);
+    const targetCoreIds = [...new Set(programs.map(program => program.coreId))];
     if (targetCoreIds.length === 0) return;
 
     const failedCores: Array<Record<string, unknown>> = [];
@@ -1612,34 +1669,34 @@ export class DebugSessionManager {
    * not need a live target. Every other item remains in the preflight set so
    * a batch cannot partially program before a disconnected peer is found.
    */
-  private async targetCoreIdsForProgramLoad(sessionId: string, programs: LoadProgramRequest[]): Promise<CoreId[]> {
-    const targetCoreIds: CoreId[] = [];
+  private async programsForTargetLoad(sessionId: string, programs: LoadProgramRequest[]): Promise<LoadProgramRequest[]> {
+    const targetLoads: LoadProgramRequest[] = [];
     for (const program of programs) {
       if (program.loadPolicy === "verify-mcp-registry" || program.loadPolicy === "verify-only") {
         continue;
       }
       if (program.loadPolicy !== "if-changed") {
-        targetCoreIds.push(program.coreId);
+        targetLoads.push(program);
         continue;
       }
       try {
         const normalizedUri = this.normalizeArtifactUri(program.programUri);
         const existing = this.loadedPrograms.get(sessionId, program.coreId);
         if (!existing || existing.programUri !== normalizedUri) {
-          targetCoreIds.push(program.coreId);
+          targetLoads.push(program);
           continue;
         }
         const metadata = await fileMetadata(normalizedUri);
         if (!matchesLoadedProgram(program, normalizedUri, metadata, existing)) {
-          targetCoreIds.push(program.coreId);
+          targetLoads.push(program);
         }
       } catch {
         // Let the normal per-item path report the host artifact error, but
         // stay conservative if the item might still reach the adapter.
-        targetCoreIds.push(program.coreId);
+        targetLoads.push(program);
       }
     }
-    return [...new Set(targetCoreIds)];
+    return targetLoads;
   }
 
   async connectCores(sessionId: string, coreIds: CoreId[]) {

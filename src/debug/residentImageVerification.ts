@@ -8,7 +8,9 @@ import {
   F28P65X_CPU1_CORE_ID,
   F28P65X_CPU2_CORE_ID,
   F28P65X_DEVCFG_BANKMUXSEL_ADDRESS,
-  F28P65X_FLASH_BANK_COUNT
+  F28P65X_FLASH_BANK_COUNT,
+  F28P65X_FLASH_FIRST_WORD_ADDRESS,
+  F28P65X_FLASH_BANK_WORDS
 } from "../hardware/mapOwnership.js";
 
 export interface ResidentImageVerificationCheck {
@@ -176,8 +178,8 @@ export async function readResidentImageMarkers(
 
 /** F28P65x has five contiguous 0x20000-word Flash banks beginning at 0x80000. */
 function f28p65xFlashBank(address: number): number | undefined {
-  const first = 0x80000;
-  const size = 0x20000;
+  const first = F28P65X_FLASH_FIRST_WORD_ADDRESS;
+  const size = F28P65X_FLASH_BANK_WORDS;
   return address >= first && address < first + F28P65X_FLASH_BANK_COUNT * size
     ? Math.floor((address - first) / size)
     : undefined;
