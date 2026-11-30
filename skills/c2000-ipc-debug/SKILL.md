@@ -41,11 +41,11 @@ artifact preflight, readiness evidence, and diagnosis are recorded together.
 
 ## Standard routing
 
-1. Before target access, inspect `c2000_getEnvironment`,
-   `c2000_getServerHealth`, `c2000_getDaemonHealth`, and `c2000_listBoards` as
-   applicable. A missing or unready board/worker is an infrastructure result,
-   not an IPC result. Treat an `UNKNOWN` target identity as a blocked IPC
-   acceptance attempt; do not reuse a previous Scope/session. A single bounded
+1. Follow the [multicore quick workflow](../c2000-multicore-debug/SKILL.md#quick-workflow)
+   for readiness. Reuse current checks for the same task and valid session.
+   A missing or unready board/worker blocks the IPC attempt. Treat an `UNKNOWN`
+   target identity as a blocked IPC acceptance attempt; do not reuse a previous
+   Scope/session. A single bounded
    read-only triage snapshot is allowed under the current lease for explicit
    core state, PC, reset/boot state, and image-identity evidence, but it is
    `blocked/not-run` evidence only. It must not use old symbols or establish
@@ -70,8 +70,9 @@ artifact preflight, readiness evidence, and diagnosis are recorded together.
    failure needs a complete evidence package. Do not blindly rerun before
    capturing the first failure.
 5. Use `c2000_submitTestPlan` for long-running or multi-board acceptance and
-   retain its `jobId`; inspect `c2000_getTestRun` and
-   `c2000_getTestArtifacts` rather than composing client-side retries.
+   retain its `jobId`. Use `c2000_getTestRun` with `waitForTerminalMs: 30000`
+   when a terminal result is needed. Use the returned artifact list and fetch
+   `c2000_getTestArtifacts` if more evidence is needed.
 
 If an operation returns a lease, worker, session, or target-access mismatch,
 fail closed. Do not reuse an expired/fenced session or alternate between manual

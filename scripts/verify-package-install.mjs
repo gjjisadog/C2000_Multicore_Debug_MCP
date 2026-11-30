@@ -31,6 +31,7 @@ try {
     throw new Error(`Python SDK offline import verification failed: ${python.stderr || python.stdout || python.error?.message || `exit ${python.status}`}`);
   }
   const durableRoot = path.join(temporary, "durable-install");
+  const codexHome = path.join(temporary, "codex-home");
   const setupCommand = process.platform === "win32"
     ? path.join(temporary, "node_modules", ".bin", "c2000-multicore-setup.cmd")
     : path.join(temporary, "node_modules", ".bin", "c2000-multicore-setup");
@@ -39,10 +40,10 @@ try {
     "--install-root", durableRoot,
     "--workspace", temporary,
     "--no-register",
-    "--no-skill",
     "--json"
   ], {
     cwd: temporary,
+    env: { ...process.env, CODEX_HOME: codexHome },
     encoding: "utf8",
     shell: process.platform === "win32"
   });
@@ -52,6 +53,16 @@ try {
   const setupResult = JSON.parse(setup.stdout);
   await access(setupResult.entrypoint);
   await access(setupResult.configPath);
+  for (const entry of [
+    "c2000-multicore-debug/SKILL.md",
+    "c2000-multicore-debug/references/evolution.md",
+    "c2000-ipc-debug/SKILL.md",
+    "c2000-skill-improver/SKILL.md"
+  ]) {
+    const source = await readFile(path.join(root, "skills", entry));
+    const installed = await readFile(path.join(codexHome, "skills", entry));
+    if (!installed.equals(source)) throw new Error(`Installed skill differs from the source: ${entry}`);
+  }
   for (const entry of ["worker/index.js", "can-worker/index.js"]) {
     const child = spawn(process.execPath, [path.join(packageRoot, "dist", "src", entry)], { stdio: ["ignore", "pipe", "pipe", "ipc"] });
     await new Promise((resolve, reject) => {

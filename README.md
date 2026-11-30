@@ -1208,7 +1208,11 @@ Explicit host-only MCP diagnostics do not authorize board access. This routing
 guidance is included in MCP initialization and tool descriptions; existing
 safety profiles, capabilities, and leases still apply.
 
-The skill teaches Codex to prefer high-level `c2000-multicore-mcp` workflow tools for F28P65x CPU1/CPU2 debugging, especially `c2000_launchAndRunIpcAcceptance` when no session exists and `c2000_runIpcAcceptance` for an existing connected session, instead of chaining many atomic MCP calls that may each trigger an approval dialog.
+The MCP package bundles the skills and `c2000-multicore-setup install` installs
+them for Codex by default. The [quick workflow](skills/c2000-multicore-debug/SKILL.md#quick-workflow)
+maps common requests to a single snapshot, batched read, or server-side workflow.
+It reuses current checks for an active task and uses `waitForTerminalMs` for
+durable jobs when the caller needs a terminal result.
 
 For IPC-ready failures and acceptance-test diagnosis, the focused skill is:
 
@@ -1224,7 +1228,7 @@ from Flash firmware-owned CPU2 handoff. Invoke it explicitly when needed:
 Use $c2000-ipc-debug to diagnose why F28P65x CPU1/CPU2 did not reach IPC-ready.
 ```
 
-To make the skill discoverable by Codex, copy or symlink the folder into your Codex skills directory:
+For a development checkout, copy or symlink the folder into your Codex skills directory:
 
 ```bash
 mkdir -p ~/.codex/skills
