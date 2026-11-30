@@ -63,6 +63,26 @@ describe("SQLite durable store", () => {
     second.close();
   });
 
+  test("keeps queries valid across schema changes and rolls back failed transactions", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "c2000-sqlite-schema-"));
+    directories.push(directory);
+    const store = await SqliteStore.open(path.join(directory, "database.sqlite"));
+    try {
+      store.exec("CREATE TABLE cache_probe (id INTEGER PRIMARY KEY, value TEXT)");
+      store.run("INSERT INTO cache_probe(id, value) VALUES (?, ?)", [1, "before"]);
+      expect(store.get("SELECT * FROM cache_probe WHERE id = ?", [1])).toEqual({ id: 1, value: "before" });
+      store.exec("ALTER TABLE cache_probe ADD COLUMN generation INTEGER DEFAULT 1");
+      expect(store.get("SELECT * FROM cache_probe WHERE id = ?", [1])).toEqual({ id: 1, value: "before", generation: 1 });
+      expect(() => store.transaction(() => {
+        store.run("UPDATE cache_probe SET value = ? WHERE id = ?", ["uncommitted", 1]);
+        store.run("INSERT INTO cache_probe(id, value) VALUES (?, ?)", [1, "duplicate"]);
+      })).toThrow();
+      expect(store.get<{ value: string }>("SELECT value FROM cache_probe WHERE id = ?", [1])!.value).toBe("before");
+      store.run("UPDATE cache_probe SET value = ? WHERE id = ?", ["committed", 1]);
+      expect(store.get<{ value: string }>("SELECT value FROM cache_probe WHERE id = ?", [1])!.value).toBe("committed");
+    } finally { store.close(); }
+  });
+
   test("persists implementation runs and marks active runs interrupted after restart", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "c2000-sqlite-implementation-test-"));
     directories.push(directory);

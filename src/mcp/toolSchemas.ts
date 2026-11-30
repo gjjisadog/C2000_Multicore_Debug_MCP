@@ -1,3 +1,5 @@
+export { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSchema } from "../analytics/WaveformSchemas.js";
+export { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "../debug/DebugControlSchemas.js";
 import { z } from "zod";
 import { bootObservationExpressionSchema, canHealthPolicySchema, systemResetBeforeHandoffSchema, testArtifactsSchema, testPlanSchema } from "../jobs/TestPlanSchema.js";
 import { canAcceptanceProfileSchema } from "../can/CanProfileSchema.js";

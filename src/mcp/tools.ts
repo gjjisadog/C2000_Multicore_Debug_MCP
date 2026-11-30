@@ -1,3 +1,5 @@
+import { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSchema } from "../analytics/WaveformSchemas.js";
+import { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "./toolSchemas.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
@@ -152,10 +154,12 @@ type Handler = (input: any) => Promise<Record<string, unknown>>;
 type ToolInputScope = "host" | "session" | "core" | "batch" | "launch";
 type ToolTargetEffect =
   | "host-read"
+  | "host-write"
   | "session-read"
   | "session-lifecycle"
   | "target-read"
   | "connectivity-control"
+  | "breakpoint-control"
   | "execution-control"
   | "reset-control"
   | "program-load"
@@ -186,7 +190,7 @@ type ToolFamily =
   | "improvement"
   | "verification";
 
-export type ToolEffect = "host-read" | "host-write" | "host-process-terminate" | "session-create" | "session-dispose" | "target-read" | "target-connect" | "target-disconnect" | "target-run" | "target-halt" | "target-reset" | "power-cycle" | "program-load" | "symbol-load" | "target-memory-write" | "ram-ownership-change" | "fault-injection" | "bundle-write" | "repository-write" | "repository-commit";
+export type ToolEffect = "breakpoint-configure" | "host-read" | "host-write" | "host-process-terminate" | "session-create" | "session-dispose" | "target-read" | "target-connect" | "target-disconnect" | "target-run" | "target-halt" | "target-reset" | "power-cycle" | "program-load" | "symbol-load" | "target-memory-write" | "ram-ownership-change" | "fault-injection" | "bundle-write" | "repository-write" | "repository-commit";
 export type ToolProfile = "readonly" | "safe" | "full";
 export type ToolSurfaceProfile = "agent" | "advanced" | "compatibility";
 export type AgentExposure = "default" | "advanced" | "compatibility";
@@ -212,7 +216,7 @@ export interface ToolDefinition {
   responseCoreIdentityFields?: string[];
   effects: ToolEffect[];
   annotations: ToolAnnotations;
-  approvalClass: "read-only" | "session-lifecycle" | "target-control" | "program-load" | "target-mutation" | "workflow-confirmation" | "repository-write" | "repository-commit";
+  approvalClass: "host-write" | "read-only" | "session-lifecycle" | "target-control" | "program-load" | "target-mutation" | "workflow-confirmation" | "repository-write" | "repository-commit";
 }
 
 export interface ToolExposureSummary {
@@ -375,6 +379,9 @@ const baseToolDefinitions: BaseToolDefinition[] = [
   { name: "c2000_createAcceptanceClosure", title: "Create C2000 Acceptance Closure", description: "Create a detached, hash-bound acceptance attestation for canonical run artifacts and independently generated offline analysis without mutating the canonical manifest or touching a target.", schema: createAcceptanceClosureSchema, handlerName: "createAcceptanceClosure", inputScope: "host", targetEffect: "job-control", role: "primary", family: "observability", capability: "observability.metrics" },
   { name: "c2000_exportTrace", title: "Export C2000 Perfetto Trace", description: "Atomically export an offline Perfetto timeline from durable SQLite and/or completed artifacts. It never reconnects to a target or changes a job result.", schema: exportTraceSchema, handlerName: "exportTrace", inputScope: "host", targetEffect: "job-control", role: "primary", family: "observability", exposure: "default" },
   { name: "c2000_collectFailureBundle", title: "Collect C2000 Failure Bundle", description: "Best-effort, timeout-bounded collection of historical job, session, CAN, variable, DLOG, ERAD, and Trace evidence. This is read-only and does not access the target.", schema: collectFailureBundleSchema, handlerName: "collectFailureBundle", inputScope: "host", targetEffect: "job-control", role: "primary", family: "observability", exposure: "default" },
+  { name: "c2000_analyzeWaveform", title: "Analyze C2000 Waveform", description: "Analyze an exported dlog.json or c2000-waveform JSON offline. Compute min/max, mean, RMS, AC RMS and peak-to-peak; explicit step settings enable overshoot and observed settling time. Returns source hashes and time/evidence provenance. Never accesses a target or writes files.", schema: analyzeWaveformSchema, handlerName: "analyzeWaveform", inputScope: "host", targetEffect: "host-read", role: "primary", family: "observability", capability: "observability.metrics" },
+  { name: "c2000_compareWaveforms", title: "Compare C2000 Waveforms", description: "Compare two saved waveforms by start or trigger alignment, with linear interpolation on the union of overlapping sample grids and no extrapolation. Return error metrics, measurement deltas and explicit threshold verdicts; missing evidence never passes. No target access or writes.", schema: compareWaveformsSchema, handlerName: "compareWaveforms", inputScope: "host", targetEffect: "host-read", role: "primary", family: "observability", capability: "observability.metrics" },
+  { name: "c2000_exportWaveformReport", title: "Export C2000 Waveform Report", description: "Export offline waveform analysis/comparison to a unique directory containing an interactive standalone HTML overlay, structured JSON and a last-written SHA-256 manifest. Plot decimation preserves extrema; metrics use full data. No hardware access.", schema: exportWaveformReportSchema, handlerName: "exportWaveformReport", inputScope: "host", targetEffect: "host-write", role: "primary", family: "observability", capability: "observability.metrics" },
   { name: "c2000_createRunBaseline", title: "Create C2000 Run Baseline", description: "Generate deterministic metrics from durable job evidence and atomically create a firmware/test-plan-bound baseline. This never touches a target.", schema: createRunBaselineSchema, handlerName: "createRunBaseline", inputScope: "host", targetEffect: "job-control", role: "primary", family: "observability", capability: "observability.metrics" },
   { name: "c2000_compareRunWithBaseline", title: "Compare C2000 Run With Baseline", description: "Compare deterministic run metrics with a compatible baseline using explicit thresholds. Identity mismatches fail closed unless explicitly overridden.", schema: compareRunWithBaselineSchema, handlerName: "compareRunWithBaseline", inputScope: "host", targetEffect: "job-control", role: "primary", family: "observability", capability: "observability.metrics" },
   { name: "c2000_verifyBuild", title: "Verify C2000 Build", description: "Run or inspect a trusted, configured build provider and persist structured diagnostics, build identity, and complete logs. MCP input cannot submit arbitrary shell commands.", schema: verifyBuildSchema, handlerName: "verifyBuild", inputScope: "host", targetEffect: "job-control", role: "primary", family: "verification" },
@@ -417,6 +424,11 @@ const baseToolDefinitions: BaseToolDefinition[] = [
   { name: "c2000_confirmManualPowerCycle", title: "Confirm Manual C2000 Power Cycle", description: "Record operator confirmation that a pending manual board power cycle held power off for the requested interval and restored it. This clears the board quarantine but leaves old sessions closed and target image identity UNKNOWN; reconnect and verify the image before Flash startup or IPC conclusions.", schema: confirmManualPowerCycleSchema, handlerName: "confirmManualPowerCycle", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", exposure: "default" },
   { name: "c2000_connectTarget", title: "Connect C2000 Target", description: "Connect a specific core by sessionId and coreId using the c2000 adapter path.", schema: sessionCoreSchema, handlerName: "connectTarget", inputScope: "core", targetEffect: "connectivity-control", role: "primary", family: "connectivity", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
   { name: "c2000_disconnectTarget", title: "Disconnect C2000 Target", description: "Disconnect a specific core by sessionId and coreId using the c2000 adapter path.", schema: sessionCoreSchema, handlerName: "disconnectTarget", inputScope: "core", targetEffect: "connectivity-control", role: "primary", family: "connectivity", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
+  { name: "c2000_addBreakpoint", title: "addBreakpoint", description: "Add a managed hardware breakpoint by function, source line, or address on one halted core. Hardware resources only; software fallback is disabled.", schema: addBreakpointSchema, handlerName: "addBreakpoint", inputScope: "core", targetEffect: "breakpoint-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
+  { name: "c2000_listBreakpoints", title: "listBreakpoints", description: "List only breakpoints owned by this MCP in the current physical core session. This is a managed registry, not an inventory of external CCS breakpoints.", schema: listBreakpointsSchema, handlerName: "listBreakpoints", inputScope: "core", targetEffect: "session-read", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
+  { name: "c2000_removeBreakpoint", title: "removeBreakpoint", description: "Remove one owned breakpoint from a halted core. IDs are scoped to the physical session and core; external CCS breakpoints are not removed.", schema: removeBreakpointSchema, handlerName: "removeBreakpoint", inputScope: "core", targetEffect: "breakpoint-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
+  { name: "c2000_stepCore", title: "stepCore", description: "Source-step into, over, or out on one already halted core, then capture PC and requested variables. Does not resume other cores or replay failed commands. Requires source debug information.", schema: stepCoreSchema, handlerName: "stepCore", inputScope: "core", targetEffect: "execution-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
+  { name: "c2000_runToBreakpoint", title: "runToBreakpoint", description: "Run one halted core toward an owned breakpoint and capture PC and variables when a halt is observed. breakpointHit uses PC matching; source-line attribution may be unavailable. On timeout the target may remain running; no implicit halt or replay.", schema: runToBreakpointSchema, handlerName: "runToBreakpoint", inputScope: "core", targetEffect: "execution-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
   { name: "c2000_runCore", title: "Run C2000 Core", description: "Primary run control: run a specific core by sessionId and coreId. Prefer this over c2000_continue for new clients.", schema: sessionCoreSchema, handlerName: "runCore", inputScope: "core", targetEffect: "execution-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
   { name: "c2000_continue", title: "Continue C2000 Core", description: "Alias of c2000_runCore (same handler path). Kept for TI MCP naming familiarity; prefer c2000_runCore.", schema: sessionCoreSchema, handlerName: "continue", inputScope: "core", targetEffect: "execution-control", role: "alias", family: "execution", exposure: "compatibility", aliasOf: "c2000_runCore", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
   { name: "c2000_haltCore", title: "Halt C2000 Core", description: "Primary halt control: halt a specific core by sessionId and coreId. Prefer this over c2000_pause for new clients.", schema: sessionCoreSchema, handlerName: "haltCore", inputScope: "core", targetEffect: "execution-control", role: "primary", family: "execution", capability: "debug.manual", coreIdentityFields: ["coreId"], responseCoreIdentityFields: [...singleCoreResponseIdentity] },
@@ -1263,6 +1275,7 @@ function decorateDefinition(definition: BaseToolDefinition): ToolDefinition {
     annotations: { readOnlyHint, destructiveHint, idempotentHint: readOnlyHint, openWorldHint: false },
     approvalClass: readOnlyHint
       ? "read-only"
+      : definition.targetEffect === "host-write" ? "host-write"
       : definition.targetEffect === "repository-control"
         ? effects.includes("repository-commit") ? "repository-commit" : "repository-write"
       : definition.targetEffect === "session-lifecycle" ? "session-lifecycle"
@@ -1310,6 +1323,7 @@ function descriptionForExposure(definition: BaseToolDefinition, exposure: AgentE
 }
 
 function effectsFor(name: string, targetEffect: ToolTargetEffect): ToolEffect[] {
+  if (targetEffect === "host-write") return ["host-read", "bundle-write"];
   if (targetEffect === "power-control") return ["session-dispose", "power-cycle"];
   if (targetEffect === "capability-control") return ["host-read"];
   if (targetEffect === "repository-control") {
@@ -1345,6 +1359,8 @@ function effectsFor(name: string, targetEffect: ToolTargetEffect): ToolEffect[] 
     if (name === "c2000_exportTrace" || name === "c2000_collectFailureBundle" || name === "c2000_createRunBaseline" || name === "c2000_compareRunWithBaseline" || name === "c2000_createAcceptanceClosure" || name === "c2000_verifyMap" || name === "c2000_verifyReview") return ["host-read", "bundle-write"];
     return ["host-write"];
   }
+  if (targetEffect === "breakpoint-control") return ["breakpoint-configure"];
+  if (name === "c2000_stepCore" || name === "c2000_runToBreakpoint") return ["target-run", "target-read"];
   if (targetEffect === "execution-control") return [name.includes("halt") || name.includes("pause") ? "target-halt" : "target-run"];
   if (name === "c2000_runBootHandoffDiagnosis") return ["target-read"];
   if (name === "c2000_runFullDebugBundle") return ["target-read", "bundle-write"];

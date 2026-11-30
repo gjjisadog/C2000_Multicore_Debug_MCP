@@ -1,3 +1,5 @@
+import path from "node:path";
+import { debugControlRequestSchema, debugControlResultSchema, type DebugControlRequest } from "./DebugControlSchemas.js";
 import { randomUUID } from "node:crypto";
 import { access, readFile, stat } from "node:fs/promises";
 import type { AdapterSession, DebugAdapter } from "../adapters/types.js";
@@ -479,6 +481,47 @@ export class DebugSessionManager {
         connected: false,
         state: "Disconnected" as const
       };
+    });
+  }
+
+  async debugControl(sessionId: string, coreId: CoreId, input: DebugControlRequest) {
+    const request = debugControlRequestSchema.parse(input);
+    if (request.operation === "addBreakpoint" && request.location.kind === "source") {
+      // Match the filesystem policy's MCP cwd; DSS may use another workspace.
+      request.location.sourceFile = path.resolve(request.location.sourceFile);
+    }
+    return this.exclusive(sessionId, async () => {
+      const { session, core } = this.requireCore(sessionId, coreId);
+      if (!this.adapter.debugControl) throw new DebugMcpError("DebugControlUnsupported", "Adapter does not support breakpoint/step operations");
+      if (request.operation !== "listBreakpoints") {
+        this.assertFlashProgrammingBoundaryComplete(session, sessionId, coreId);
+        if (session.flashLoadQuarantine) throw new DebugMcpError("FlashLoadSessionQuarantined", "Breakpoint/step operations are blocked on a quarantined Flash session");
+        const state = await this.getTargetStateUnlocked(sessionId, coreId);
+        if (!state.connected) throw new DebugMcpError("CoreNotConnected", "Requested core must already be connected");
+        if (state.state !== "Halted") throw new DebugMcpError("CoreNotHalted", "Requested core must already be halted; no implicit halt is performed");
+      }
+      const result = debugControlResultSchema.parse(await this.adapter.debugControl(session.adapterSession, coreId, request));
+      if (result.operation !== request.operation ||
+          (result.operation === "stepCore" && request.operation === "stepCore" && result.mode !== request.mode) ||
+          (result.operation === "runToBreakpoint" && request.operation === "runToBreakpoint" && result.expectedBreakpointId !== request.breakpointId) ||
+          (result.operation === "removeBreakpoint" && request.operation === "removeBreakpoint" && result.breakpointId !== request.breakpointId)) {
+        throw new DebugMcpError("DebugControlIncomplete", "Adapter response did not match the requested debug operation");
+      }
+      if (result.operation === "addBreakpoint" && request.operation === "addBreakpoint" &&
+          JSON.stringify(result.breakpoint.location) !== JSON.stringify(request.location)) {
+        throw new DebugMcpError("DebugControlIncomplete", "Adapter returned a different breakpoint location");
+      }
+      if ("results" in result && "expressions" in request &&
+          (JSON.stringify(result.results.map(item => item.expression)) !== JSON.stringify(request.expressions) ||
+           result.captureComplete !== result.results.every(item => item.success))) {
+        throw new DebugMcpError("DebugControlIncomplete", "Adapter capture does not match the requested variables");
+      }
+      if (result.operation === "runToBreakpoint" &&
+          result.hitVerification !== (result.breakpointHit === null ? "unavailable" : result.breakpointHit ? "pc-match" : "pc-mismatch")) {
+        throw new DebugMcpError("DebugControlIncomplete", "Adapter breakpoint verification is inconsistent");
+      }
+      if ("state" in result) { core.state = result.state; core.pc = result.pc; }
+      return { ...result, sessionId, coreId, coreName: core.coreName, adapterSessionId: session.adapterSession.adapterSessionId };
     });
   }
 

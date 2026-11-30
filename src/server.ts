@@ -1,3 +1,4 @@
+import { WaveformService } from "./analytics/WaveformService.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -262,6 +263,7 @@ function buildRuntime(
     manager,
     {
       ...toolHandlerDeps,
+      waveforms: toolHandlerDeps.waveforms ?? new WaveformService({ filesystem: config.filesystem }),
       verification,
       sysconfig: toolHandlerDeps.sysconfig ?? config.sysconfig,
       outcomeAnalytics: localAnalytics ?? toolHandlerDeps.outcomeAnalytics,

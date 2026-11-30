@@ -41,6 +41,7 @@ import {
   type VariableStreamStats
 } from "./VariableStreamSchemas.js";
 import { normalizeTargetAddress } from "./targetAddress.js";
+import { SessionQueue } from "../utils/sessionQueue.js";
 import { claimPollSlot } from "./pollSchedule.js";
 
 const TERMINAL = new Set<VariableStreamStatus>(["COMPLETED", "STOPPED", "CANCELLED", "INTERRUPTED", "FAILED"]);
@@ -65,6 +66,7 @@ interface BatchResult {
 
 export class VariableStreamService {
   private readonly writer: AtomicArtifactWriter;
+  private readonly exports = new SessionQueue();
   private readonly active = new Map<string, ActiveStream>();
 
   constructor(private readonly options: {
@@ -481,14 +483,22 @@ export class VariableStreamService {
     };
   }
 
-  private async exportRecord(record: VariableStreamRecord): Promise<void> {
+  private exportRecord(record: VariableStreamRecord): Promise<void> {
+    const task = this.exports.run(record.streamId, () => this.writeSnapshot(this.requireStream(record.streamId)));
+    this.exports.clearWhenIdle(record.streamId);
+    return task;
+  }
+
+  private async writeSnapshot(record: VariableStreamRecord): Promise<void> {
     const directory = record.artifactDirectory;
     try {
       await this.writer.ensureDirectory(path.join(directory, "attachments"));
-      const samples = this.options.streams.allSamples(record.streamId);
-      samples.forEach(sample => variableSampleSchema.parse(sample));
-      if (samples.length > 0) {
-        await this.writer.writeJsonLines(path.join(directory, "variables.jsonl"), samples);
+      if (record.stats.totalSamples > 0) {
+        const pages = this.options.streams.samplePages(record.streamId, record.stats.totalSamples);
+        function* samples() {
+          for (const page of pages) for (const sample of page) yield variableSampleSchema.parse(sample);
+        }
+        await this.writer.writeJsonLinesIterable(path.join(directory, "variables.jsonl"), samples());
       } else {
         await rm(path.join(directory, "variables.jsonl"), { force: true });
       }
@@ -500,13 +510,9 @@ export class VariableStreamService {
       await this.writer.writeJsonLines(path.join(directory, "events.jsonl"), events);
       await this.writer.writeText(path.join(directory, "summary.md"), renderSummary(manifest, result, record.stats));
       await this.writer.writeJson(path.join(directory, "manifest.json"), manifest);
-      record.artifactStatus = "EXPORTED";
-      record.artifactError = undefined;
-      this.options.streams.update(record);
+      this.options.streams.updateArtifact(record.streamId, "EXPORTED");
     } catch (error) {
-      record.artifactStatus = "FAILED";
-      record.artifactError = { ...toStructuredError(error) };
-      this.options.streams.update(record);
+      this.options.streams.updateArtifact(record.streamId, "FAILED", { ...toStructuredError(error) });
     }
   }
 

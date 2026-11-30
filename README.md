@@ -13,6 +13,7 @@ Independent MCP server for explicit TI C2000 multicore debug control. The first 
 | Perfetto trace/failure bundle | Mock verified | Offline SQLite/artifact regeneration tests |
 | Python pytest HIL SDK | Mock verified | Fake daemon contract tests; hardware is explicit opt-in |
 | Deterministic metrics/baselines | Mock verified | Raw-linked metric and compatibility/threshold tests |
+| Hardware breakpoints and source stepping | Host/mock verified; hardware acceptance pending | Core/session isolation and simulated DSS API tests |
 | DLOG arm/trigger writes | Unsupported | No write capability is exposed |
 | Firmware-instrumented CLA task timing | Implemented but not hardware verified | Read-only record reader and mock response; firmware must publish the documented sequence-protected timing record |
 | Cross-core ERAD synchronization | Planned | No completion claim |
@@ -82,6 +83,196 @@ Safety is applied before surface exposure, so a surface can never restore a
 tool blocked by the selected safety profile. The agent surface favors task
 workflows; canonical low-level controls and DLOG/ERAD/Variable Stream
 lifecycle tools remain available on `advanced`.
+
+## Hardware breakpoints and source stepping
+
+Open `debug.manual` on the `agent` surface, or use the `advanced` surface.
+All calls require the exact `sessionId` and `coreId`. Mutations require a
+connected, already halted core and are available in `safe` and `full` profiles;
+`readonly` permits listing managed breakpoint definitions only.
+
+| Tool | Purpose |
+| --- | --- |
+| `c2000_addBreakpoint` | Add a hardware breakpoint at a function, source line, or hexadecimal address |
+| `c2000_listBreakpoints` | List this MCP's breakpoint definitions for the current physical core session |
+| `c2000_removeBreakpoint` | Remove one managed breakpoint by its returned opaque ID |
+| `c2000_stepCore` | Source-step `into`, `over`, or `out`, then capture PC and requested variables |
+| `c2000_runToBreakpoint` | Run toward an owned breakpoint and capture PC and variables when a halt is observed |
+
+After connecting and explicitly halting the requested core, add a breakpoint:
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "coreId": 0,
+  "location": { "kind": "function", "symbol": "controlISR" }
+}
+```
+
+Alternative locations are `{ "kind": "source", "sourceFile": "/work/control.c", "line": 42 }`
+and `{ "kind": "address", "address": "0x80000" }`. Source files must be inside
+configured read roots; relative paths are resolved against the MCP process
+working directory. Function and source locations require matching debug symbols.
+
+Pass the returned `breakpoint.breakpointId` to `c2000_runToBreakpoint`:
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "coreId": 0,
+  "breakpointId": "<returned breakpoint ID>",
+  "expressions": ["g_stCtrl.uiState", "g_stIpcDiag.ulRxCnt"],
+  "timeoutMs": 10000
+}
+```
+
+To step instead, call `c2000_stepCore` with `mode: "into"`, `"over"`, or `"out"`
+and the same optional `expressions` and `timeoutMs`. Capture is limited to 32
+expressions; the operation budget defaults to 10 seconds and cannot exceed 30
+seconds. Results include per-variable success/error and `captureComplete`.
+
+A halt alone is not proof that the requested breakpoint caused it.
+`breakpointHit` is `true` or `false` when the halted PC can be compared with the
+resolved function/address breakpoint, with `hitVerification: "pc-match"` or
+`"pc-mismatch"`. A PC mismatch returns `success: false` with `BreakpointNotHit`
+and preserves the captured values. Source-line attribution is currently unavailable and returns
+`breakpointHit: null`, `hitVerification: "unavailable"`; optimized source lines
+may move. Neither a PC match nor registration proves the hardware stop cause.
+The tools do not resume another core, and a timeout does not automatically halt
+or retry the target. Query target state before deciding the next operation.
+
+Only hardware breakpoint types are accepted; unavailable/exhausted resources
+fail without falling back to software breakpoints. The registry excludes CCS UI
+breakpoints. Managed IDs are invalid after worker/session recreation, and owned
+breakpoints are removed before program or symbol loading. The stateless DSS CLI
+bridge does not support these operations. Flash programming/quarantine and
+post-power-cycle image-verification restrictions continue to apply.
+
+Host/mock tests cover the API and simulated native DSS behavior. Physical
+breakpoint activation, source stepping, and stop-time capture still require
+explicit hardware acceptance with the selected CCS/probe/device combination.
+The implementation uses TI's [DSS Breakpoint API](https://software-dl.ti.com/ccs/esd/documents/scripting_api/ccs_12.8.0/dss/docs/DS_API/com/ti/debug/engine/scripting/Breakpoint.html)
+and [SourceStep API](https://software-dl.ti.com/ccs/esd/documents/scripting_api/ccs_12.8.0/dss/docs/DS_API/com/ti/debug/engine/scripting/SourceStep.html).
+
+## Offline waveform analysis and comparison
+
+Open `observability.metrics` on the `agent` surface, or use the `advanced`
+surface. These tools operate on saved files without a board, debug session,
+lease, or target access:
+
+| Tool | Behavior |
+| --- | --- |
+| `c2000_analyzeWaveform` | Read one capture and compute per-channel statistics and optional step metrics |
+| `c2000_compareWaveforms` | Align two captures and return errors, metric deltas and explicit threshold verdicts |
+| `c2000_exportWaveformReport` | Export a standalone HTML overlay, structured JSON and a last-written SHA-256 manifest |
+
+Analysis and comparison are available in `readonly`. Report export writes files
+and requires `safe` or `full`. All input files must be inside configured read
+roots, and `outputDir` must be inside a write root. Each export creates its own
+`waveform-<uuid>` directory and does not overwrite an existing report.
+
+Use `dlog.json` produced by `c2000_exportDlog` directly. Complete, consistent
+DLOG captures are required; dimensions, ring indices, channel metadata and time
+spacing are checked. SHA-256 hashes identify the exact imported bytes. DLOG
+times remain **configured relative times**, not newly measured MCU timing.
+For other offline sources, save this explicit interchange format:
+
+```json
+{
+  "format": "c2000-waveform",
+  "schemaVersion": 1,
+  "timeSeconds": [0, 0.001, 0.002],
+  "triggerTimeSeconds": 0.001,
+  "channels": [{ "name": "voltage", "unit": "V", "values": [0, 8, 10] }]
+}
+```
+
+Interchange files are classified `USER_PROVIDED`; they cannot claim hardware
+evidence. Times must be finite and strictly increasing, names unique, and every
+channel must match the time-axis length. Limits are 64 MiB per file, 65536
+samples and 32 channels. Three samples in the example are enough for statistics,
+but do not establish settling with the default five-sample hold requirement.
+
+Call `c2000_analyzeWaveform` with a `capturePath` and optional `channels` and
+`window: {startSeconds,endSeconds}`. Statistics include minimum, maximum,
+absolute peak, mean, RMS, peak-to-peak and AC RMS (population standard deviation).
+They are sample-weighted over the selected window; choose a steady-state window
+when measuring ripple rather than including the entire startup transition.
+No steady-state target is inferred from the last sample.
+
+For a before/after comparison, call `c2000_compareWaveforms`:
+
+```json
+{
+  "baselinePath": "/work/before/dlog.json",
+  "candidatePath": "/work/after/dlog.json",
+  "alignment": "trigger",
+  "channels": [{
+    "name": "voltage",
+    "step": {
+      "initialValue": 0,
+      "targetValue": 10,
+      "stepTimeSeconds": 0,
+      "settlingBandPercent": 2,
+      "minSettledSamples": 5
+    },
+    "limits": { "maxOvershootIncreasePoints": 0, "maxSettlingTimeIncreaseSeconds": 0 }
+  }]
+}
+```
+
+`start` alignment (default) subtracts each capture's first time; `trigger`
+subtracts its recorded trigger time, including DLOG ring normalization.
+`candidateTimeOffsetSeconds` adds an explicit further shift to the candidate.
+Comparison windows and step times use these aligned seconds; analysis-only
+windows and step times use the original source seconds. Alignment origins are
+recorded. There is no automatic phase fitting that could hide a timing change.
+
+Error metrics use the union of both sample grids within their overlap, with
+linear interpolation and **no extrapolation**. Maximum absolute error includes
+candidate spikes between baseline samples. RMSE and mean error are time-weighted
+integrals of the piecewise linear difference; ordinary channel statistics remain
+sample-weighted. Measurement deltas use each source's selected observed window,
+whose start/end are reported; use a common window for comparable durations.
+
+Step overshoot is directional and expressed relative to `abs(target-initial)`,
+so falling steps and a zero target are supported. The settling band is the chosen
+percentage of this same step size. Settling is the first observed sample after
+the last out-of-band sample, provided the remaining tail contains at least
+`minSettledSamples` samples. A short tail, a step outside the window, or a response
+that remains out of band returns a null settling time and an explicit status.
+This is evidence only through the recorded end, not a claim about future samples.
+See the [step-response metric definitions](https://www.mathworks.com/help/control/ref/dynamicsystem.stepinfo.html)
+for the initial/final-value convention; this implementation does not depend on MATLAB.
+
+Without limits, the result is `COMPARED`, not an acceptance pass. Optional limits
+are `maxRmse`, `maxAbsoluteError`, `maxOvershootIncreasePoints` (percentage points),
+and `maxSettlingTimeIncreaseSeconds`. Missing required metrics cannot pass;
+a demonstrated threshold violation remains `FAILED` even if another metric is
+missing. Otherwise insufficient evidence is `NOT_COMPARABLE`. Zero-baseline
+relative changes are null. Different units/time bases are not compared; source
+board/core/evidence differences require `allowIdentityMismatch: true` and are
+recorded as overrides. Firmware hash changes are reported, allowing deliberate
+before/after firmware experiments without claiming firmware equivalence.
+
+To export, call `c2000_exportWaveformReport` with:
+
+```json
+{
+  "outputDir": "/work/reports",
+  "request": { "kind": "comparison", "options": {
+    "baselinePath": "/work/before/dlog.json",
+    "candidatePath": "/work/after/dlog.json"
+  }}
+}
+```
+
+Use `kind: "analysis"` with analysis options for a single capture. The HTML is
+self-contained, provides per-channel trace toggles, and uses at most 1024 display
+points per trace while retaining bucket extrema. Computations use the full
+selected samples. JSON contains source hashes, units, timing/evidence provenance,
+metric definitions and threshold results; manifest hashes cover JSON and HTML.
+All verdicts concern offline data and do not establish hardware acceptance.
 
 ## SysConfig configuration editing
 
@@ -637,6 +828,36 @@ npm run doctor
 ```
 
 `npm run build` first type-checks production sources with the pinned TypeScript CLI (`lib/_tsc.js`), then invokes esbuild for the proxy, daemon, board-worker, CAN-worker, and installer entrypoints. It emits CommonJS self-contained bundles under `dist/src/` plus the required `better_sqlite3.node` and Koffi binding. `npm run typecheck` is also available as a standalone quality gate. If build fails after a partial `node_modules`, reinstall with `npm ci`. The exact Node `22.12.0` runtime is required only for the Windows release build (`C2000_FIXED_RUNTIME_BUILD=1`); source developers may use the supported developer engine range.
+
+## Host performance and transport behavior
+
+`npm run benchmark:debug` measures real loopback TCP requests against a mock
+server, using the same read command with a fresh connection or a persistent
+DSS channel. It reports measured connection/command counts, latency p50/p95/p99,
+and observed process RSS. Set `C2000_BENCHMARK_ITERATIONS` (10–100000; default
+200) to change the run length. Results are host/mock evidence; they include the
+mock server and are not measurements of CCS, JTAG, or MCU timing.
+
+If a DSS connection fails after a command was sent, its hardware outcome is
+unknown. The channel reports the failure with `requestSent: true` and does not
+replay the command. A later explicit call opens a new connection; inspect target
+state before deciding whether to repeat an operation. Connection failures before
+sending are marked `requestSent: false`.
+
+The local daemon RPC accepts requests up to 4 MiB, 64 open connections, 64 active
+requests globally, and 8 per connection. Idle connections expire after 30 seconds;
+active operations are allowed to finish. Requests remain counted while their
+handlers run even if their clients disconnect. Oversized frames and excess
+connections/requests close the affected connection. Responses are limited to
+128 MiB. Request, connection, concurrency, and idle limits can be overridden
+through `LocalRpcServerOptions.limits` when embedding the server; they are not
+configuration-file settings.
+
+Variable-stream export takes a fixed sample checkpoint, reads pages of up to 256
+samples, and writes JSONL in approximately 64 KiB chunks to an atomic temporary
+file. Exports of the same stream are serialized. Sampling checkpoints still
+commit each sample and its statistics in one transaction; export bookkeeping
+cannot overwrite sampling progress or terminal state.
 
 ## Start
 

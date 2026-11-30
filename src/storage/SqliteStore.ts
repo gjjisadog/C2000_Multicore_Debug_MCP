@@ -26,21 +26,22 @@ export class SqliteStore {
   }
 
   schemaVersion = 0;
+  private readonly statements = new Map<string, Database.Statement>();
 
   exec(sql: string): void {
-    this.database.exec(sql);
+    try { this.database.exec(sql); } finally { this.statements.clear(); }
   }
 
   run(sql: string, parameters: unknown[] = []): Database.RunResult {
-    return this.database.prepare(sql).run(...parameters as any[]);
+    return this.statement(sql).run(...parameters as any[]);
   }
 
   get<T>(sql: string, parameters: unknown[] = []): T | undefined {
-    return this.database.prepare(sql).get(...parameters as any[]) as T | undefined;
+    return this.statement(sql).get(...parameters as any[]) as T | undefined;
   }
 
   all<T>(sql: string, parameters: unknown[] = []): T[] {
-    return this.database.prepare(sql).all(...parameters as any[]) as T[];
+    return this.statement(sql).all(...parameters as any[]) as T[];
   }
 
   transaction<T>(work: () => T): T {
@@ -52,7 +53,17 @@ export class SqliteStore {
     return String(pragma).toLowerCase();
   }
 
+  private statement(sql: string): Database.Statement {
+    let statement = this.statements.get(sql);
+    if (statement) this.statements.delete(sql);
+    else statement = this.database.prepare(sql);
+    this.statements.set(sql, statement);
+    if (this.statements.size > 128) this.statements.delete(this.statements.keys().next().value!);
+    return statement;
+  }
+
   close(): void {
+    this.statements.clear();
     this.database.close();
   }
 }

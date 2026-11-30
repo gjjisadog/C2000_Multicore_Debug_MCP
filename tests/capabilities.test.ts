@@ -108,6 +108,11 @@ describe("C2000 task-aware capability exposure", () => {
         "c2000_openCcsView",
         "c2000_connectTarget",
         "c2000_disconnectTarget",
+        "c2000_addBreakpoint",
+        "c2000_listBreakpoints",
+        "c2000_removeBreakpoint",
+        "c2000_stepCore",
+        "c2000_runToBreakpoint",
         "c2000_runCore",
         "c2000_haltCore",
         "c2000_reset",
@@ -144,7 +149,7 @@ describe("C2000 task-aware capability exposure", () => {
         "c2000_readEradProfile",
         "c2000_exportEradProfile"
       ],
-      "observability.metrics": ["c2000_createAcceptanceClosure", "c2000_createRunBaseline", "c2000_compareRunWithBaseline"],
+      "observability.metrics": ["c2000_createAcceptanceClosure", "c2000_analyzeWaveform", "c2000_compareWaveforms", "c2000_exportWaveformReport", "c2000_createRunBaseline", "c2000_compareRunWithBaseline"],
       "can.advanced": ["c2000_getBoardGroupSnapshot", "c2000_listCanProfiles", "c2000_submitCanFaultCampaign", "c2000_submitCanSoakTest"],
       "configuration.sysconfig": ["c2000_inspectSysConfig", "c2000_updateSysConfig"]
     };
