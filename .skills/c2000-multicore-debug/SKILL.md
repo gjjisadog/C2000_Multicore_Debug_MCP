@@ -28,8 +28,12 @@ host-only MCP request does not authorize board access.
    results within the same task and valid session; refresh after a board,
    session, lease, or worker change, or on conflicting evidence. A missing or
    unready board calls for registration or readiness diagnosis.
-2. Use `c2000_getServerHealth` when runtime, adapter, or profile is uncertain,
-   `c2000_getEnvironment` when paths or roots are missing, and
+2. Use the current project's build configuration and the registered board's
+   `.ccxml` for daemon-routed target work. Leave CCS and C2000Ware versions to
+   the existing configuration or host discovery. Do not infer the board from
+   an SDK example or select a version from an example. Use
+   `c2000_getServerHealth` when runtime, adapter, or profile is uncertain,
+   `c2000_getEnvironment` only when missing host paths prevent the next step, and
    `c2000_getToolContracts` only when the selected tool's exposed schema and
    description leave its contract unclear. Read only the relevant reference.
    Keep any acceptance-specific readiness and artifact checks. For automatic

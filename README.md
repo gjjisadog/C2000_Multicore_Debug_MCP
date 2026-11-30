@@ -1564,7 +1564,7 @@ Environment overrides:
 
 Windows paths are plain JSON strings. Escape backslashes or use forward slashes.
 
-TI paths use this priority: environment/config values, validated automatic discovery, then an unresolved result with all attempted paths. On macOS the resolver checks `$HOME/ti/ccs*/ccs`, `$HOME/ti/c2000/C2000Ware_*`, and `/Applications/ti`; it validates CCS with the `DSLite` executable and C2000Ware with `.metadata/sdk.json`. The F28P65x `.ccxml` path is derived only from a validated C2000Ware installation. Call `c2000_getEnvironment` to see the selected canonical paths, versions, sources, and rejected candidates. Do not copy an example installation path without validating it first.
+CCS and C2000Ware paths use environment or config values first, then validated automatic discovery. On macOS the resolver checks `$HOME/ti/ccs*/ccs`, `$HOME/ti/c2000/C2000Ware_*`, and `/Applications/ti`. It validates CCS with the `DSLite` executable and C2000Ware with `.metadata/sdk.json`. `c2000_getEnvironment` reports the resolved paths, versions, sources, and rejected candidates. The global `.ccxml` stays unresolved until configured. Daemon-routed workflows use the registered board's `.ccxml`. SDK example configurations never select a board automatically.
 
 ## Tools
 

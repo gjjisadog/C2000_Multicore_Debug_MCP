@@ -143,14 +143,14 @@ describe("loadConfig", () => {
     });
   });
 
-  test("fills missing TI paths from validated discovery", async () => {
+  test("fills missing CCS and C2000Ware paths from validated discovery", async () => {
     delete process.env.C2000_MCP_CCS_INSTALL_PATH;
     delete process.env.C2000_MCP_C2000WARE_PATH;
     delete process.env.C2000_MCP_CCXML_PATH;
     const resolved: TiEnvironmentResolution = {
       ccs: { path: "/resolved/ccs", version: "21.0.0", source: "discovered", valid: true },
       c2000Ware: { path: "/resolved/C2000Ware", version: "26.1.0.0", source: "discovered", valid: true },
-      ccxml: { path: "/resolved/target.ccxml", source: "derived", valid: true },
+      ccxml: { source: "unresolved", valid: false },
       attempts: []
     };
 
@@ -158,7 +158,7 @@ describe("loadConfig", () => {
 
     expect(config.ccs.installPath).toBe("/resolved/ccs");
     expect(config.ccs.c2000WarePath).toBe("/resolved/C2000Ware");
-    expect(config.ccs.ccxmlPath).toBe("/resolved/target.ccxml");
+    expect(config.ccs.ccxmlPath).toBeUndefined();
   });
 
   test("environment overrides are passed as explicit discovery inputs", async () => {

@@ -4,12 +4,12 @@ import path from "node:path";
 import { defaultCcsSearchRoots, dssLauncherPathForInstall } from "../adapters/ccsInstallPath.js";
 
 export type TiPathKind = "ccs" | "c2000ware" | "ccxml";
-export type TiPathSource = "explicit" | "discovered" | "derived" | "unresolved";
+export type TiPathSource = "explicit" | "discovered" | "unresolved";
 
 export interface TiPathAttempt {
   kind: TiPathKind;
   path: string;
-  source: Exclude<TiPathSource, "derived" | "unresolved"> | "derived";
+  source: Exclude<TiPathSource, "unresolved">;
   valid: boolean;
   reason: string;
   version?: string;
@@ -39,8 +39,6 @@ export interface ResolveTiEnvironmentOptions {
   requireDss?: boolean;
 }
 
-const F28P65X_CCXML = path.join("device_support", "f28p65x", "common", "targetConfigs", "TMS320F28P650DK9.ccxml");
-
 export async function resolveTiEnvironment(options: ResolveTiEnvironmentOptions = {}): Promise<TiEnvironmentResolution> {
   const homeDir = options.homeDir ?? os.homedir();
   const applicationRoots = options.applicationRoots ?? defaultCcsSearchRoots(process.platform, homeDir);
@@ -58,12 +56,7 @@ export async function resolveTiEnvironment(options: ResolveTiEnvironmentOptions 
   ]);
   const c2000Ware = await selectWare(wareCandidates, attempts);
 
-  const derivedCcxml = c2000Ware.path ? path.join(c2000Ware.path, F28P65X_CCXML) : undefined;
-  const ccxmlCandidates = unique([
-    ...(options.ccxmlPath ? [{ path: options.ccxmlPath, source: "explicit" as const }] : []),
-    ...(derivedCcxml ? [{ path: derivedCcxml, source: "derived" as const }] : [])
-  ]);
-  const ccxml = await selectCcxml(ccxmlCandidates, attempts);
+  const ccxml = await validateCcxml(options.ccxmlPath, attempts);
 
   return { ccs, c2000Ware, ccxml, attempts };
 }
@@ -129,19 +122,17 @@ async function selectWare(candidates: Candidate[], attempts: TiPathAttempt[]): P
   return selected ? { path: selected.path, version: selected.version, source: selected.source, valid: true, anchor: selected.anchor } : unresolved();
 }
 
-async function selectCcxml(candidates: Candidate[], attempts: TiPathAttempt[]): Promise<ResolvedTiPath> {
-  for (const candidate of candidates) {
-    const exists = await fileExists(candidate.path);
-    attempts.push({ kind: "ccxml", ...candidate, valid: exists, reason: exists ? "Validated target configuration" : "Missing target configuration" });
-    if (exists) return { path: candidate.path, source: candidate.source, valid: true, anchor: candidate.path };
-    if (candidate.source === "explicit") return unresolved();
-  }
-  return unresolved();
+async function validateCcxml(configuredPath: string | undefined, attempts: TiPathAttempt[]): Promise<ResolvedTiPath> {
+  if (!configuredPath) return unresolved();
+  const ccxmlPath = path.resolve(configuredPath);
+  const exists = await fileExists(ccxmlPath);
+  attempts.push({ kind: "ccxml", path: ccxmlPath, source: "explicit", valid: exists, reason: exists ? "Validated target configuration" : "Missing target configuration" });
+  return exists ? { path: ccxmlPath, source: "explicit", valid: true, anchor: ccxmlPath } : unresolved();
 }
 
 interface Candidate {
   path: string;
-  source: "explicit" | "discovered" | "derived";
+  source: TiPathAttempt["source"];
 }
 
 function unique<T extends Candidate>(candidates: T[]): T[] {

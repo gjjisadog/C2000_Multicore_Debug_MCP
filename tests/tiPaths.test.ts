@@ -43,7 +43,7 @@ describe("resolveTiEnvironment", () => {
     expect(result.ccxml).toMatchObject({ path: explicitWare.ccxmlPath, source: "explicit", valid: true });
   });
 
-  test("discovers and selects the newest valid CCS and C2000Ware under the user home", async () => {
+  test("discovers CCS and C2000Ware without selecting the SDK's example target", async () => {
     const homeDir = await mkdtemp(path.join(tmpdir(), "c2000-paths-discovery-"));
     await createCcs(homeDir, "ccs2050");
     const newestCcs = await createCcs(homeDir, "ccs21.0");
@@ -54,7 +54,8 @@ describe("resolveTiEnvironment", () => {
 
     expect(result.ccs).toMatchObject({ path: newestCcs, version: "21.0.0", source: "discovered", valid: true });
     expect(result.c2000Ware).toMatchObject({ path: newestWare.warePath, version: "26.01.00.00", source: "discovered", valid: true });
-    expect(result.ccxml).toMatchObject({ path: newestWare.ccxmlPath, source: "derived", valid: true });
+    expect(result.ccxml).toMatchObject({ path: undefined, source: "unresolved", valid: false });
+    expect(result.attempts.some(attempt => attempt.kind === "ccxml")).toBe(false);
   });
 
   test("reports rejected candidates and leaves invalid explicit paths unresolved", async () => {
@@ -92,7 +93,7 @@ describe("resolveTiEnvironment", () => {
     expect(result.attempts).toContainEqual(expect.objectContaining({ path: newerCcs, valid: false, reason: "Missing CCS DSS launcher" }));
   });
 
-  test("keeps invalid explicit SDK and target paths unresolved even when alternatives exist", async () => {
+  test("keeps invalid explicit SDK and target paths unresolved when a valid SDK is installed", async () => {
     const homeDir = await mkdtemp(path.join(tmpdir(), "c2000-paths-pinned-"));
     await createC2000Ware(homeDir, "C2000Ware_26_01_00_00", "26.01.00.00");
     const options = { homeDir, applicationRoots: [] };
