@@ -710,6 +710,13 @@ Use the daemon/job surface for multi-board work:
 
 - `c2000_getDaemonHealth` reports daemon, worker, job, and read-only database-consistency state.
 - `c2000_listBoards` reports persisted registrations, leases, workers, and quarantine state.
+- On `BoardLeased`, call `c2000_releaseBoardLease` with `boardId` to inspect
+  the holder. Show `confirmationPrompt` to the user and, after explicit
+  approval, call again with the preview's `leaseState.leaseId` as
+  `confirmedLeaseId`. The daemon rechecks the current lease, closes an idle
+  interactive session, or requests cancellation of the entire owning job at a
+  safe step boundary. Check job completion and board availability before
+  retrying the blocked operation.
 - `c2000_registerBoard` validates a serial-bound `.ccxml`, persists the board,
   and starts its isolated worker. Use it when health reports
   `boards.registrationRequired: true`; no daemon restart is required.

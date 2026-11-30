@@ -26,6 +26,84 @@ afterEach(async () => {
   );
 });
 
+describe("board lease release", () => {
+  test("refuses to close a session while a command is in flight", async () => {
+    const { local, registry, workers, sessions, store } = await makeFixture();
+    const router = new DaemonToolRouter(local, registry, workers, sessions);
+    const calls: string[] = [];
+    let finishCommand!: () => void;
+    const pending = new Promise<void>(resolve => { finishCommand = resolve; });
+    workers.invokeBoard = async (_boardId, toolName) => {
+      calls.push(toolName);
+      if (toolName === "c2000_getMulticoreSnapshot") await pending;
+      return { success: true, sessionId: "dbg-active" };
+    };
+    await router.invokeTool("c2000_createDebugSession", { boardId: "board-a", sessionName: "active-session" });
+    const confirmedLeaseId = registry.leases.active("board-a")!.leaseId;
+    const active = router.invokeTool("c2000_getMulticoreSnapshot", { sessionId: "dbg-active" });
+    try {
+      expect(await router.invokeTool("c2000_releaseBoardLease", { boardId: "board-a" }))
+        .toMatchObject({ status: "busy", owner: { sessionId: "dbg-active" } });
+      await expect(router.invokeTool("c2000_releaseBoardLease", { boardId: "board-a", confirmedLeaseId }))
+        .rejects.toMatchObject({ code: "BoardLeased" });
+      expect(registry.leases.active("board-a")?.leaseId).toBe(confirmedLeaseId);
+    } finally {
+      finishCommand();
+      await active;
+      store.close();
+    }
+    expect(calls).toEqual(["c2000_createDebugSession", "c2000_getMulticoreSnapshot"]);
+  });
+
+  test("requests cancellation through the owning job and leaves its lease to job cleanup", async () => {
+    const { local, registry, workers, sessions, store } = await makeFixture();
+    try {
+      const runs = new TestRunRepository(store);
+      const jobId = "job-owning-board";
+      runs.create({ jobId, planName: "job", planVersion: 1, plan: {}, status: "RUNNING", progressCurrent: 0,
+        progressTotal: 1, submittedAt: new Date().toISOString(), cancelRequested: false, failurePolicy: {} },
+      [{ jobId, boardId: "board-a", probeSerial: "CL650001", status: "RUNNING", currentStepIndex: 0 }], []);
+      const { lease } = registry.leases.acquire({ boardId: "board-a", ownerJobId: jobId, workerInstanceId: "worker-1", ttlMs: 60_000 });
+      local.invokeTool = async (toolName, input) => {
+        expect(toolName).toBe("c2000_cancelTestRun");
+        expect(input).toEqual({ jobId });
+        runs.requestCancel(jobId);
+        return { success: true, status: "CANCEL_REQUESTED", jobId };
+      };
+      const router = new DaemonToolRouter(local, registry, workers, sessions, undefined, undefined, {
+        runs, events: new EventRepository(store), enabled: false, safetyProfile: "safe"
+      });
+      expect(await router.invokeTool("c2000_releaseBoardLease", { boardId: "board-a" }))
+        .toMatchObject({ status: "confirmation_required", owner: { kind: "job", jobId }, confirmationPrompt: expect.stringContaining("entire job") });
+      expect(runs.get(jobId)?.cancelRequested).toBe(false);
+      expect(await router.invokeTool("c2000_releaseBoardLease", { boardId: "board-a", confirmedLeaseId: lease.leaseId }))
+        .toMatchObject({ success: true, status: "CANCEL_REQUESTED", jobId });
+      expect(runs.get(jobId)?.cancelRequested).toBe(true);
+      expect(registry.leases.active("board-a")?.leaseId).toBe(lease.leaseId);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("keeps the lease when the worker cannot confirm session cleanup", async () => {
+    const { local, registry, workers, sessions, store } = await makeFixture();
+    try {
+      workers.invokeBoard = async (_boardId, toolName) => ({
+        success: toolName === "c2000_createDebugSession", sessionId: "dbg-cleanup"
+      });
+      const router = new DaemonToolRouter(local, registry, workers, sessions);
+      await router.invokeTool("c2000_createDebugSession", { boardId: "board-a", sessionName: "cleanup-test" });
+      const confirmedLeaseId = registry.leases.active("board-a")!.leaseId;
+      await expect(router.invokeTool("c2000_releaseBoardLease", { boardId: "board-a", confirmedLeaseId }))
+        .rejects.toMatchObject({ code: "WorkflowCleanupFailed" });
+      expect(registry.leases.active("board-a")?.leaseId).toBe(confirmedLeaseId);
+      expect(sessions.get("dbg-cleanup")?.status).toBe("OPEN");
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("optional board power-cycle coordination", () => {
   test.each(["unconditional", "changed", "unchanged"] as const)("one paired-Flash call with %s images", async scenario => {
     const fixture = await makeFixture();

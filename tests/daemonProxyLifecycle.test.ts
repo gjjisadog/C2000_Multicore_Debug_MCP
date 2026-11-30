@@ -134,6 +134,22 @@ describe("daemon / proxy lifecycle", () => {
         sessionId,
         cores: expect.arrayContaining([expect.objectContaining({ coreId: 0 }), expect.objectContaining({ coreId: 2 })])
       }));
+      const preview = await second.invokeTool("c2000_releaseBoardLease", { boardId: "board-a" });
+      expect(preview).toMatchObject({
+        success: true, status: "confirmation_required", owner: { kind: "session", sessionId },
+        leaseState: { status: "ACTIVE", leaseId: expect.any(String) }, confirmationPrompt: expect.stringContaining(sessionId)
+      });
+      const { leaseId } = preview.leaseState as { leaseId: string };
+      await expect(second.invokeTool("c2000_createDebugSession", { boardId: "board-a", sessionName: "replacement" }))
+        .rejects.toMatchObject({ code: "BoardLeased", details: { leaseId, nextAction: expect.stringContaining("c2000_releaseBoardLease") } });
+      expect(await second.invokeTool("c2000_releaseBoardLease", { boardId: "board-a", confirmedLeaseId: leaseId }))
+        .toMatchObject({ success: true, status: "released", sessionId, leaseId });
+      expect(await second.invokeTool("c2000_createDebugSession", { boardId: "board-a", sessionName: "replacement" }))
+        .toMatchObject({ success: true, sessionId: expect.any(String) });
+      await expect(second.invokeTool("c2000_releaseBoardLease", { boardId: "board-a", confirmedLeaseId: leaseId }))
+        .rejects.toMatchObject({ code: "LeaseFencingRejected", details: { boardId: "board-a" } });
+      expect(await second.invokeTool("c2000_releaseBoardLease", { boardId: "board-a" }))
+        .toMatchObject({ status: "confirmation_required", owner: { sessionName: "replacement" } });
       await second.close();
     } finally {
       await daemon.stop();

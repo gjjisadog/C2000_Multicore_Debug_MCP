@@ -328,7 +328,8 @@ export class BoardLeaseManager {
     const existing = this.leases.activeForBoard(board.boardId);
     if (existing && Date.parse(existing.expiresAt) > now.getTime()) {
       throw new DebugMcpError("BoardLeased", `Board ${board.boardId} already has an active lease`, {
-        boardId: board.boardId, probeSerial: board.probeSerial, leaseId: existing.leaseId, ownerJobId: existing.ownerJobId
+        boardId: board.boardId, probeSerial: board.probeSerial, leaseId: existing.leaseId, ownerJobId: existing.ownerJobId,
+        nextAction: "Call c2000_releaseBoardLease with boardId only to identify the holder and check release options."
       });
     }
     if (!options.ownerJobId) throw new DebugMcpError("LeaseOwnerMismatch", "A board lease requires an explicit owner", { boardId: board.boardId });

@@ -14,7 +14,7 @@ import { normalizeProgramUri } from "../utils/pathUtils.js";
 import type { TargetProgramMutation } from "../boards/types.js";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
-import { cycleBoardPowerSchema, confirmManualPowerCycleSchema, launchAndRunIpcAcceptanceSchema } from "../mcp/toolSchemas.js";
+import { cycleBoardPowerSchema, confirmManualPowerCycleSchema, launchAndRunIpcAcceptanceSchema, releaseBoardLeaseSchema } from "../mcp/toolSchemas.js";
 import { resolveIpcStartupPreset } from "../workflows/startupProfiles.js";
 import type { TestRunRepository } from "../storage/repositories/TestRunRepository.js";
 import type { EventRepository } from "../storage/repositories/EventRepository.js";
@@ -40,6 +40,7 @@ export class DaemonToolRouter implements C2000ToolInvoker {
   private readonly interactiveLeases = new Map<string, LeasedBoard>();
   private readonly activeBoardCommands = new Map<string, number>();
   private readonly powerCycleInProgress = new Set<string>();
+  private readonly leaseReleaseInProgress = new Set<string>();
   private variableStreams?: VariableStreamService;
   private dlog?: DlogService;
   private erad?: EradService;
@@ -122,6 +123,9 @@ export class DaemonToolRouter implements C2000ToolInvoker {
     }
     const boardIds = this.boardIdsForInvocation(toolName, input);
     for (const boardId of boardIds) {
+      if (this.leaseReleaseInProgress.has(boardId)) {
+        throw new DebugMcpError("BoardLeased", "The owning debug session is closing", { boardId, targetAccessAttempted: false });
+      }
       const board = this.registry.list().find(candidate => candidate.boardId === boardId);
       if (!board) continue;
       if (this.powerCycleInProgress.has(boardId) ||
@@ -153,6 +157,62 @@ export class DaemonToolRouter implements C2000ToolInvoker {
         if (remaining > 0) this.activeBoardCommands.set(boardId, remaining);
         else this.activeBoardCommands.delete(boardId);
       }
+    }
+  }
+
+  private async releaseBoardLease(input: z.infer<typeof releaseBoardLeaseSchema>): Promise<Record<string, unknown>> {
+    const { boardId, confirmedLeaseId } = input;
+    if (confirmedLeaseId && this.powerCycle?.safetyProfile === "readonly") {
+      throw new DebugMcpError("ToolNotFound", "Board lease release is blocked by the readonly safety profile", { boardId });
+    }
+    const board = this.registry.get(boardId);
+    const leaseState = this.registry.leaseState(boardId);
+    const activeLease = this.registry.leases.active(boardId);
+    const details = { boardId, probeSerial: board.probeSerial, leaseState };
+    if (confirmedLeaseId !== undefined && confirmedLeaseId !== activeLease?.leaseId) {
+      throw new DebugMcpError("LeaseFencingRejected", "The confirmed lease is no longer the active lease; inspect the board again", details);
+    }
+    if (leaseState.status === "NONE") return { success: true, status: "not_leased", ...details };
+
+    const session = activeLease && this.sessions.listByBoard(boardId).find(candidate =>
+      candidate.status === "OPEN" && this.interactiveLeases.get(candidate.sessionId)?.context.leaseId === activeLease.leaseId);
+    const job = this.powerCycle?.runs.listActiveForBoard(boardId).find(candidate => candidate.jobId === activeLease?.ownerJobId);
+    const owner = job ? { kind: "job" as const, jobId: job.jobId, status: job.status }
+      : session ? { kind: "session" as const, sessionId: session.sessionId, sessionName: session.sessionName }
+      : undefined;
+    const busy = this.leaseReleaseInProgress.has(boardId) || this.powerCycleInProgress.has(boardId) ||
+      (!job && (board.status === "RUNNING" || (this.activeBoardCommands.get(boardId) ?? 0) > 0));
+    if (busy) {
+      if (confirmedLeaseId) throw new DebugMcpError("BoardLeased", "A board operation is still in progress", { ...details, owner });
+      return { success: true, status: "busy", ...details, owner };
+    }
+    const worker = this.workers.currentWorker(boardId);
+    if (leaseState.status !== "ACTIVE" || !worker || worker.workerInstanceId !== activeLease?.workerInstanceId || !owner) {
+      const nextAction = "Inspect the worker and probe owner with c2000_recoverBoard in dry-run mode.";
+      if (confirmedLeaseId) throw new DebugMcpError("ProbeRecoveryBlocked", "The active owner cannot be released through this tool", { ...details, nextAction });
+      return { success: true, status: "recovery_required", ...details, nextAction };
+    }
+    if (!confirmedLeaseId) {
+      const confirmationPrompt = owner.kind === "job"
+        ? `Cancel background job ${owner.jobId} to release board ${boardId}? Cancellation applies to the entire job and cleanup runs before the board is available.`
+        : `Close debug session ${owner.sessionId} (${owner.sessionName}) to release board ${boardId}?`;
+      return { success: true, status: "confirmation_required", ...details, owner, confirmationPrompt };
+    }
+    if (owner.kind === "job") {
+      const result = await this.local.invokeTool("c2000_cancelTestRun", { jobId: owner.jobId });
+      return { ...result, ...details, owner, nextAction: "Check the job's terminal status and board availability before retrying." };
+    }
+
+    const { sessionId } = owner;
+    this.leaseReleaseInProgress.add(boardId);
+    try {
+      const close = await this.invokeToolInternal("c2000_closeDebugSession", { sessionId });
+      if (!isConfirmedSessionClose(close, sessionId) || this.registry.get(boardId).currentLeaseId === confirmedLeaseId) {
+        throw new DebugMcpError("WorkflowCleanupFailed", "Session close and lease release were not both confirmed", { ...details, owner, close });
+      }
+      return { success: true, status: "released", boardId, sessionId, leaseId: confirmedLeaseId, leaseState: this.registry.leaseState(boardId) };
+    } finally {
+      this.leaseReleaseInProgress.delete(boardId);
     }
   }
 
@@ -264,7 +324,7 @@ export class DaemonToolRouter implements C2000ToolInvoker {
   }
 
   private boardIdsForInvocation(toolName: string, input: unknown): string[] {
-    if (toolName === "c2000_registerBoard") return [];
+    if (toolName === "c2000_registerBoard" || toolName === "c2000_releaseBoardLease") return [];
     const values = record(input);
     const leaseBoardId = record(values.__leaseContext).boardId;
     if (typeof leaseBoardId === "string") return [leaseBoardId];
@@ -292,6 +352,9 @@ export class DaemonToolRouter implements C2000ToolInvoker {
   }
 
   private async invokeToolInternal(toolName: string, input: unknown): Promise<Record<string, unknown>> {
+    if (toolName === "c2000_releaseBoardLease") {
+      return this.releaseBoardLease(releaseBoardLeaseSchema.parse(input));
+    }
     if (this.variableStreams) {
       if (toolName === "c2000_startVariableStream") {
         this.assertObserverTargetIdentity(toolName, input);
@@ -451,6 +514,9 @@ export class DaemonToolRouter implements C2000ToolInvoker {
       throw new DebugMcpError("PowerCycleUnavailable", "Board power control is disabled by the readonly safety profile", { boardId, targetAccessAttempted: false });
     }
     const board = this.registry.get(boardId);
+    if (this.leaseReleaseInProgress.has(boardId)) {
+      throw new DebugMcpError("PowerCycleBusy", "The owning debug session is closing", { boardId, targetAccessAttempted: false });
+    }
     if (this.powerCycleInProgress.has(boardId) ||
         (board.status === "QUARANTINED" && String(board.lastError?.code ?? "").startsWith("PowerCycle"))) {
       throw new DebugMcpError("PowerCyclePending", "A board power transition is already pending", { boardId, powerCycle: board.lastError });

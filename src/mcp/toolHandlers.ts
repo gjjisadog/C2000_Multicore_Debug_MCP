@@ -75,6 +75,7 @@ import {
   launchMultiBoardDebugSchema,
   listBoardsSchema,
   recoverBoardSchema,
+  releaseBoardLeaseSchema,
   listTestRunsSchema,
   launchMulticoreDebugSchema,
   launchMulticoreDebugSafeSchema,
@@ -746,6 +747,10 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
     },
 
     async recoverBoard(input: z.infer<typeof recoverBoardSchema>) { try { return ok(await recoverBoard(input)); } catch (error) { return fail(error, { boardId: input.boardId }); } },
+
+    async releaseBoardLease(input: z.infer<typeof releaseBoardLeaseSchema>) {
+      return fail(new DebugMcpError("DaemonUnavailable", "Board lease release requires c2000-debugd"), { boardId: input.boardId });
+    },
 
     async submitTestPlan(input: z.infer<typeof submitTestPlanSchema>) { try { return ok(await submitTestPlan(input)); } catch (error) { return fail(error); } },
     async getTestRun(input: z.infer<typeof getTestRunSchema>) { try { return ok(await getTestRun(input)); } catch (error) { return fail(error, { jobId: input.jobId }); } },

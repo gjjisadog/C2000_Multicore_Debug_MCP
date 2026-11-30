@@ -18,7 +18,7 @@ import {
   registerC2000Tools
 } from "../src/mcp/tools.js";
 
-const MAX_AGENT_TOOL_COUNT = 33;
+const MAX_AGENT_TOOL_COUNT = 34;
 
 function names(profile: "readonly" | "safe" | "full", surface: "agent" | "advanced" | "compatibility") {
   return new Set(definitionsForExposure(profile, surface).map(tool => tool.name));
@@ -111,6 +111,7 @@ describe("MCP tool surface profiles", () => {
       "c2000_listBoards",
       "c2000_registerBoard",
       "c2000_recoverBoard",
+      "c2000_releaseBoardLease",
       "c2000_submitTestPlan",
       "c2000_submitMultiBoardIpcAcceptance",
       "c2000_submitMultiBoardCanAcceptance",
@@ -299,7 +300,7 @@ describe("MCP tool surface profiles", () => {
     expect(summary).toEqual(expect.objectContaining({
       profile: "safe",
       surface: "agent",
-      registeredToolCount: 33,
+      registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
       hiddenBySurfaceCount: 98,
       advancedOnlyCount: 96,
@@ -338,13 +339,13 @@ describe("MCP tool surface profiles", () => {
       activeToolProfile: "safe",
       activeToolSurfaceProfile: "agent",
       surface: "agent",
-      registeredToolCount: 33,
+      registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
       hiddenBySurfaceCount: 98,
       advancedOnlyCount: 96,
       compatibilityOnlyCount: 2,
       counts: expect.objectContaining({
-        registered: 33,
+        registered: MAX_AGENT_TOOL_COUNT,
         hiddenBySafety: 8,
         hiddenBySurface: 98,
         advancedOnly: 96,
@@ -425,8 +426,8 @@ describe("MCP tool surface profiles", () => {
     expect(safeAgent.count).toBe(MAX_AGENT_TOOL_COUNT);
     expect(safeAgent.bytes).toBeLessThan(safeAdvanced.bytes);
     expect(safeAdvanced.bytes).toBeLessThan(safeCompatibility.bytes);
-    expect(safeCompatibility.count).toBe(131);
-    expect(fullCompatibility.count).toBe(139);
+    expect(safeCompatibility.count).toBe(132);
+    expect(fullCompatibility.count).toBe(140);
     expect(fullCompatibility.bytes).toBeGreaterThan(safeCompatibility.bytes);
   });
 

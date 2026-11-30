@@ -390,6 +390,12 @@ export const recoverBoardSchema = z.object({
   confirmNoExternalDebugOwner: z.boolean().default(false).describe("Required to retire stale records: the operator has verified that no external CCS/DSS process owns this probe.")
 });
 
+export const releaseBoardLeaseSchema = z.object({
+  boardId: z.string().min(1),
+  confirmedLeaseId: z.string().min(1).optional()
+    .describe("Omit to inspect the holder. Supply the exact leaseId from the preview only after the user explicitly confirms the proposed action.")
+}).strict();
+
 export const submitTestPlanSchema = z.object({ plan: testPlanSchema });
 export const getTestRunSchema = z.object({
   jobId: z.string().min(1),

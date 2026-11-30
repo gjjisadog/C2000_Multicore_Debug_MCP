@@ -63,6 +63,7 @@ import {
   launchMultiBoardDebugSchema,
   listBoardsSchema,
   recoverBoardSchema,
+  releaseBoardLeaseSchema,
   listTestRunsSchema,
   launchMulticoreDebugSchema,
   launchMulticoreDebugSafeSchema,
@@ -359,6 +360,7 @@ const baseToolDefinitions: BaseToolDefinition[] = [
   { name: "c2000_listBoards", title: "List C2000 Boards", description: "List persisted board registrations, health state, lease ownership, target-image identity generation, and quarantine evidence. A target identity of UNKNOWN requires c2000_verifyResidentImage with a valid manifest or a fresh controlled image load before symbols or observation can be trusted. If empty, call c2000_registerBoard before any daemon-routed launch.", schema: listBoardsSchema, handlerName: "listBoards", inputScope: "host", targetEffect: "host-read", role: "host", family: "host", exposure: "default" },
   { name: "c2000_registerBoard", title: "Register C2000 Board", description: "Validate a serial-bound XDS100, XDS110 or XDS2xx .ccxml, persist the board registration, and start its isolated daemon worker without touching the target.", schema: registerBoardSchema, handlerName: "registerBoard", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", exposure: "default" },
   { name: "c2000_recoverBoard", title: "Recover C2000 Board Worker", description: "Dry-run or restart only the daemon-owned worker for one registered board. Optionally retire stale session records from stopped earlier workers after explicit confirmation that no external CCS/DSS owner remains. Never kills external processes or bypasses a live board lease; require fresh target-image verification after recovery.", schema: recoverBoardSchema, handlerName: "recoverBoard", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", exposure: "default" },
+  { name: "c2000_releaseBoardLease", title: "Inspect or Release C2000 Board Lease", description: "On BoardLeased, inspect the holder with boardId only. Present confirmationPrompt to the user and wait for explicit consent before supplying confirmedLeaseId. Closes the matching idle debug session or requests safe cancellation of the matching background job. Verify board availability before retrying.", schema: releaseBoardLeaseSchema, handlerName: "releaseBoardLease", inputScope: "host", targetEffect: "job-control", role: "primary", family: "workflow", exposure: "default" },
   { name: "c2000_submitTestPlan", title: "Submit C2000 Test Plan", description: "Persist and schedule a structured background test plan; returns immediately with a stable jobId. In the safe profile, use guarded durable assign/capture/wait steps for lease-fenced target workflows while direct expression-write tools remain hidden.", schema: submitTestPlanSchema, handlerName: "submitTestPlan", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", exposure: "default" },
   { name: "c2000_submitMultiBoardIpcAcceptance", title: "Submit Multi-Board IPC Acceptance", description: "Create and submit a structured multi-board IPC job without waiting for test completion.", schema: submitMultiBoardIpcAcceptanceSchema, handlerName: "submitMultiBoardIpcAcceptance", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", coreIdentityFields: ["ipcReadyExpressions[].coreId"], exposure: "default" },
   { name: "c2000_submitMultiBoardCanAcceptance", title: "Submit Two-Board CAN Acceptance", description: "Persist a CAN pair and schedule a background two-board CAN test. Hardware mode fails closed until a physical CAN adapter is configured; mock mode is simulation only.", schema: submitMultiBoardCanAcceptanceSchema, handlerName: "submitMultiBoardCanAcceptance", inputScope: "host", targetEffect: "job-control", role: "workflow", family: "workflow", exposure: "default" },
@@ -1339,6 +1341,7 @@ function effectsFor(name: string, targetEffect: ToolTargetEffect): ToolEffect[] 
   if (targetEffect === "memory-write") return name.includes("injectFault") ? ["target-memory-write", "fault-injection"] : ["target-memory-write"];
   if (targetEffect === "job-control") {
     if (name === "c2000_recoverBoard") return ["host-process-terminate"];
+    if (name === "c2000_releaseBoardLease") return ["host-read", "session-dispose", "host-write"];
     if (name === "c2000_exportTrace" || name === "c2000_collectFailureBundle" || name === "c2000_createRunBaseline" || name === "c2000_compareRunWithBaseline" || name === "c2000_createAcceptanceClosure" || name === "c2000_verifyMap" || name === "c2000_verifyReview") return ["host-read", "bundle-write"];
     return ["host-write"];
   }
