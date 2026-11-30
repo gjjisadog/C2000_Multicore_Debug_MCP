@@ -478,7 +478,8 @@ function assertDebugBoundary(debugBoundary: Record<string, any>) {
   assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_continue, "session.target.runAsynch()");
   assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_pause, "session.target.halt()");
   assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_reset, "session.target.reset()");
-  assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_loadProgram, "session.memory.loadProgram(programUri)");
+  assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_loadProgram,
+    "session.memory.loadProgram(programUri) / session.memory.loadBinaryProgram(programUri, binaryLoadAddress)");
   assert.equal(debugBoundary.realAdapter.name, "CcsScriptingAdapter");
   assert.equal(debugBoundary.realAdapter.defaultBridge, "PersistentDssBridge");
   assert.equal(debugBoundary.realAdapter.maintainsPersistentDebugSessions, true);

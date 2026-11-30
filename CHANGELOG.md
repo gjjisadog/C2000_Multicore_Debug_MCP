@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.27 - 2026-11-30
+
+- Reject overlapping CPU1 and CPU2 Flash bank assignments before the
+  conflicting write when linker maps or explicit bank information establish
+  the overlap.
+- Halt CPU1 and collect pre-run evidence before disconnecting CPU2 for
+  firmware-owned boot. Report when CPU2 is held in reset during startup.
+- Add an explicitly confirmed board lease release command for recovering an
+  idle debug session without unregistering the board.
+- Streamline the bundled workflow skills and verify that the installer
+  installs them from the release package.
+
 ## 0.7.26 - 2026-11-29
 
 - Add offline waveform analysis and comparison for saved DLOG and explicit

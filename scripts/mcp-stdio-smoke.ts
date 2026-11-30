@@ -329,7 +329,8 @@ async function main() {
     assert.deepEqual(debugBoundary.coreIdConvention, { "0": "C28xx_CPU1", "2": "C28xx_CPU2" });
     assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_continue, "session.target.runAsynch()");
     assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_pause, "session.target.halt()");
-    assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_loadProgram, "session.memory.loadProgram(programUri)");
+    assert.equal(debugBoundary.perCoreDebugSessionMethods.c2000_loadProgram,
+      "session.memory.loadProgram(programUri) / session.memory.loadBinaryProgram(programUri, binaryLoadAddress)");
     assert.equal(debugBoundary.realAdapter.defaultBridge, "PersistentDssBridge");
     assert.equal(debugBoundary.realAdapter.statelessDssCliBridgeUsedForDebugAutomation, false);
     assert.equal(debugBoundary.realAdapter.requiresResponseCoreIdentity, true);
