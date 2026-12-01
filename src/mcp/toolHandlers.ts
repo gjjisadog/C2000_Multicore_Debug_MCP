@@ -1,3 +1,4 @@
+import { epwmTripSchema } from "../hardware/epwmTrip.js";
 import type { WaveformService } from "../analytics/WaveformService.js";
 import { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSchema } from "./toolSchemas.js";
 import { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "./toolSchemas.js";
@@ -283,6 +284,7 @@ export interface ToolHandlerDeps {
   tiEnvironment?: ResolveTiEnvironmentOptions;
   programSearchRoots?: string[];
   workspacePath?: string;
+  tripBoard?: { boardId: string; device: string };
   target?: { name: string; coreMap: CoreConfig[] };
   filesystem?: FilesystemPolicy;
   sysconfig?: SysConfigServiceOptions["config"];
@@ -1363,6 +1365,20 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
       } catch (error) {
         return fail(error, { sessionId: input.sessionId, targetMemoryWritten: false });
       }
+    },
+
+    async readEpwmTrip(input: z.input<typeof epwmTripSchema>) {
+      try {
+        const request = epwmTripSchema.parse(input);
+        if (request.boardId && request.boardId !== deps.tripBoard?.boardId) {
+          throw new DebugMcpError("SessionBoardMismatch", "The requested board does not own this debug session");
+        }
+        const device = deps.tripBoard?.device ?? deps.target?.name ?? "";
+        if (!/^(?:TMS320)?F28P65(?:x|0[A-Z0-9]*)$/i.test(device)) {
+          throw new DebugMcpError("EpwmTripDeviceUnsupported", "Trip register layout requires an F28P65x board", { device });
+        }
+        return ok({ device, boardId: deps.tripBoard?.boardId, ...(await manager.readEpwmTrip(request)) });
+      } catch (error) { return fail(error, { sessionId: input.sessionId, coreId: input.coreId }); }
     },
 
     async resolvePc(input: z.infer<typeof sessionCoreSchema>) {

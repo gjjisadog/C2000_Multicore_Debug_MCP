@@ -154,7 +154,7 @@ function projectSymbol(symbol: MapSymbol, section: SectionAddressRange): Resolve
     && item.address < runEnd);
 }
 
-function parseAddressCandidates(value: string): number[] {
+export function parseAddressCandidates(value: string): number[] {
   const trimmed = value.trim();
   if (/^0x[0-9a-f]+$/i.test(trimmed)) return [Number.parseInt(trimmed.slice(2), 16)];
   if (/^[0-9]+$/.test(trimmed)) {

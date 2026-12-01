@@ -1,3 +1,6 @@
+import path from "node:path";
+import { verifyBreakpointDlog } from "./breakpoint-dlog-acceptance.js";
+import { resolveSymbolAddressFromMap } from "../src/hardware/mapSymbols.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -8,6 +11,7 @@ import { requireHardwareOptIn, requireSupportedHardwareRuntime } from "./hardwar
 
 requireHardwareOptIn({ operation: "acceptance:ccs:mcp" });
 requireSupportedHardwareRuntime("acceptance:ccs:mcp");
+const runFixture = process.env.C2000_RUN_BREAKPOINT_DLOG === "1";
 const runIsolation = process.env.C2000_RUN_ISOLATION === "1";
 const runLaunch = process.env.C2000_RUN_LAUNCH === "1";
 const mcpRequestTimeoutMs = Number.parseInt(process.env.C2000_MCP_REQUEST_TIMEOUT_MS ?? "600000", 10);
@@ -50,6 +54,17 @@ try {
   const { programDiscovery, preflight } = readiness;
   const cpu1Program = requiredProgram("C2000_CPU1_OUT", programDiscovery.cpu1);
   const cpu2Program = requiredProgram("C2000_CPU2_OUT", programDiscovery.cpu2);
+
+  let fixturePc: number | undefined;
+  if (runFixture) {
+    assert(process.env.C2000_CPU1_OUT && process.env.C2000_CPU2_OUT, "Set both explicit RAM fixture image paths");
+    assert.equal(path.resolve(cpu1Program), path.resolve(process.env.C2000_CPU1_OUT));
+    assert.equal(path.resolve(cpu2Program), path.resolve(process.env.C2000_CPU2_OUT));
+    assert.match(cpu1Program, /[.]out$/i);
+    assert.match(cpu2Program, /[.]out$/i);
+    fixturePc = await resolveSymbolAddressFromMap(cpu1Program.replace(/[.]out$/i, ".map"), "fixtureStop");
+    await resolveSymbolAddressFromMap(cpu2Program.replace(/[.]out$/i, ".map"), "fixturePeer");
+  }
 
   const debugBoundary = structured(await callTool({
     name: "c2000_getDebugBoundary",
@@ -130,6 +145,14 @@ try {
   result.acceptanceEvidence = acceptanceEvidence;
   result.programDiscovery = programDiscovery;
   result.topology = topology;
+
+  if (fixturePc !== undefined) {
+    result.breakpointDlog = await verifyBreakpointDlog(async (name, args) => {
+      const reply = structured(await callTool({ name, arguments: args }));
+      assertSuccess(name, reply);
+      return reply;
+    }, boardId, sessionId, fixturePc, { cores: initialSnapshot.cores });
+  }
 
   if (runIsolation) {
     const isolation = structured(await callTool({

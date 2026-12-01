@@ -122,6 +122,7 @@ export class BoardWorkerSupervisor {
     const workerGeneration = this.options.workers.nextGeneration(boardId);
     const client = this.factory({
       boardId,
+      device: board.device,
       probeSerial: board.probeSerial,
       ccxmlPath: board.ccxmlPath,
       workerInstanceId: `worker-${randomUUID()}`,

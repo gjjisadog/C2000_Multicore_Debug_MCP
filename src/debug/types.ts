@@ -222,7 +222,10 @@ export interface ResolveResult {
   line?: number;
   offset?: string;
   memoryRegion?: string;
-  resolutionSource?: "ccs" | "linker-map";
+  resolutionSource?: "ccs" | "linker-map" | "out-dwarf";
+  imageSha256?: string;
+  programUri?: string;
+  symbolBinding?: "program-load" | "symbol-load";
   partial?: boolean;
   error?: {
     code: string;
