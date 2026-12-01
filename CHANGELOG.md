@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.28 - 2026-12-01
+
+- Skip repeat program writes with `if-changed` when the same session
+  successfully programmed identical bytes and the load options still match.
+- Report DSS preparation and adapter load times for actual program writes.
+- Require explicit target selection when C2000Ware includes multiple device
+  targets.
+- Document incremental CCS builds for firmware iteration.
+
 ## 0.7.27 - 2026-11-30
 
 - Reject overlapping CPU1 and CPU2 Flash bank assignments before the

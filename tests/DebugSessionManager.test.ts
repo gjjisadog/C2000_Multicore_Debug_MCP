@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -43,10 +43,11 @@ describe("DebugSessionManager", () => {
       result = await manager.loadProgramWithMap(session.sessionId, 2, program, undefined, "skip");
       expect(registry.get(session.sessionId, 2)).toMatchObject({ flashLoadEvidence: evidence });
     } finally { await manager.closeDebugSession(session.sessionId); }
-    expect(result).toMatchObject({ flashLoadEvidence: evidence });
+    const loadTimingMs = { preparation: expect.any(Number), adapterLoad: expect.any(Number) };
+    expect(result).toMatchObject({ flashLoadEvidence: evidence, loadTimingMs });
     const lines = (await readFile(logFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(lines.find(line => line.message === "program loaded").data).toMatchObject({
-      sessionId: session.sessionId, coreId: 2, flashLoadEvidence: evidence });
+      sessionId: session.sessionId, coreId: 2, flashLoadEvidence: evidence, loadTimingMs });
   });
 
   test("batch load persists the nested DSS evidence in its log after session close", async () => {
@@ -77,7 +78,7 @@ describe("DebugSessionManager", () => {
       ]);
     } finally { await manager.closeDebugSession(session.sessionId); }
     const expected = { code: "ProgramLoadFailed", details: {
-      coreId: 2, cause: { code: "DssCommandFailed", details: evidence }
+      coreId: 2, adapterLoadMs: expect.any(Number), cause: { code: "DssCommandFailed", details: evidence }
     } };
     expect(result.results[0]).toMatchObject({ success: false, error: expected });
     const lines = (await readFile(logFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
@@ -446,7 +447,7 @@ describe("DebugSessionManager", () => {
     await expect(manager.getTargetState(session.sessionId, 2)).resolves.toEqual(expect.objectContaining({ connected: true }));
   });
 
-  test("does not refresh the adapter session when if-changed skips CPU1 programming", async () => {
+  test("skips identical CPU1 bytes after a build timestamp changes", async () => {
     class RefreshingAdapter extends MockDebugAdapter {
       refreshCount = 0;
 
@@ -467,10 +468,49 @@ describe("DebugSessionManager", () => {
 
     await manager.loadPrograms(session.sessionId, [{ coreId: 0, programUri: cpu1Out }]);
     await manager.disconnectTarget(session.sessionId, 0);
+    const changedTime = new Date("2026-01-01T00:00:00.000Z");
+    await utimes(cpu1Out, changedTime, changedTime);
     const skipped = await manager.loadPrograms(session.sessionId, [{ coreId: 0, programUri: cpu1Out, loadPolicy: "if-changed" }]);
 
     expect(adapter.refreshCount).toBe(1);
     expect(skipped.results).toEqual([expect.objectContaining({ success: true, loaded: false, skipped: true })]);
+    const verified = await manager.loadPrograms(session.sessionId, [
+      { coreId: 0, programUri: cpu1Out, loadPolicy: "verify-mcp-registry" }
+    ]);
+    expect(verified.results[0]).toMatchObject({ success: false, skipped: true });
+
+    await writeFile(cpu1Out, "new-image!");
+    await utimes(cpu1Out, changedTime, changedTime);
+    await manager.connectTarget(session.sessionId, 0);
+    const changed = await manager.loadPrograms(session.sessionId, [{ coreId: 0, programUri: cpu1Out, loadPolicy: "if-changed" }]);
+    expect(changed.results[0]).toMatchObject({ success: true, loaded: true });
+    expect(adapter.refreshCount).toBe(2);
+  });
+
+  test("requires a successful program write before if-changed can skip", async () => {
+    class FailingLoadAdapter extends MockDebugAdapter {
+      failLoad = false;
+
+      override async loadProgram(session: AdapterSession, coreId: CoreId, programUri: string) {
+        if (this.failLoad) throw new Error("programming interrupted");
+        await super.loadProgram(session, coreId, programUri);
+      }
+    }
+    const programUri = path.join(await mkdtemp(path.join(tmpdir(), "c2000-load-retry-")), "cpu1.out");
+    await writeFile(programUri, "cpu1-image");
+    const adapter = new FailingLoadAdapter();
+    const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry());
+    const { sessionId } = await manager.createDebugSession({ sessionName: "load-retry", coreMap });
+    await manager.connectTarget(sessionId, 0);
+    await manager.loadSymbols(sessionId, 0, programUri);
+    const request = { coreId: 0, programUri, loadPolicy: "if-changed" } as const;
+
+    expect((await manager.loadPrograms(sessionId, [request])).results[0]).toMatchObject({ success: true, loaded: true });
+    adapter.failLoad = true;
+    expect((await manager.loadPrograms(sessionId, [{ ...request, loadPolicy: "always" }])).results[0])
+      .toMatchObject({ success: false, error: { code: "ProgramLoadFailed" } });
+    adapter.failLoad = false;
+    expect((await manager.loadPrograms(sessionId, [request])).results[0]).toMatchObject({ success: true, loaded: true });
   });
 
   test("registry verification is explicit and never claims to verify target Flash", async () => {

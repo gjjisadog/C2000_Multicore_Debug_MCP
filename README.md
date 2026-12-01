@@ -1253,12 +1253,21 @@ and returns `pollIterations`, `expressionBatchCalls`, `expressionCount`,
 `pollDurationMs`, and `matchedAtMs` when matched. Use these fields for bounded
 latency/WCET evidence before increasing the timeout.
 
-Program loading supports `always`, `if-changed`, and
-`verify-mcp-registry`. The last policy only compares canonical path, size,
-mtime, SHA-256, and the loaded-program registry for the same MCP session; it
-returns `targetFlashVerified: false` and must not be presented as target Flash
-verification. `verify-only` remains a deprecated alias. A bounded host cache
-shares hashes between loading and ELF freshness checks.
+For firmware iteration, keep the CCS build workspace and configuration so
+incremental builds can reuse object files. Use **Build Project(s)** or
+`-application com.ti.ccs.apps.projectBuild -ccs.projects <project> -ccs.buildType incremental`
+for the project you changed. If a linked library changed, rebuild the library
+before relinking the application.
+
+Use `loadPolicy: "if-changed"` to skip a write when this MCP session last
+programmed the same path, size, SHA-256 and load options. A timestamp-only change
+does not trigger programming. Use `always` to force a write. Successful loads
+report `loadTimingMs.preparation` for DSS refresh and target preparation and
+`loadTimingMs.adapterLoad` for the adapter call, including the TI loader.
+
+`verify-mcp-registry` compares canonical path, size, mtime and SHA-256 against
+the same session's registry and returns `targetFlashVerified: false`.
+`verify-only` remains a deprecated alias.
 
 For firmware that is already resident in Flash, use the resident workflow
 (`c2000_launchResidentIpcDebug` without a session, or
@@ -2633,7 +2642,7 @@ only when entry-range or static ownership evidence is needed.
 
 High-level workflows execute their steps inside the server; they do not recursively issue MCP tool calls. This keeps one client-visible `tools/call` while preserving truthful annotations and evidence.
 
-CCS project cleanup is workflow-scoped. Projects needed by build/debug remain available for the full workflow and are cleaned together only after success or failure. Because CCS 21 has no `Close Project` command, automation should use a dedicated temporary CCS workspace for each workflow instead of importing workflow-only projects into the user's main workspace. Final cleanup closes the logical DebugSession and the temporary workflow workspace together while preserving source projects, generated `.out`/`.map` evidence, and every project that existed in the main workspace before the workflow.
+Use a dedicated temporary CCS workspace for projects imported only for a one-off workflow. These projects stay available until the workflow completes. Final cleanup closes the logical DebugSession and the temporary workspace while preserving source projects and generated `.out`/`.map` evidence. For repeated incremental builds, use a dedicated build workspace that persists across iterations.
 
 CCS can remain open for source browsing while MCP uses the probe. Readiness checks retain the CCS editor in diagnostics but do not treat the editor process alone as probe ownership. DSLite, DebugServer, DSS, and unknown process evidence still block readiness. End any CCS debug session before using MCP on the same probe; opening the editor does not share the MCP debug session. Process inspection cannot prove that an in-process debugger is disconnected, so a connection failure still requires checking the CCS debug session.
 

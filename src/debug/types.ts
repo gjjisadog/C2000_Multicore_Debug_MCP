@@ -118,6 +118,7 @@ export interface LoadedProgramInfo {
   symbolsLoaded: boolean;
   /** True only when the target memory was programmed; false marks symbol-only evidence. */
   targetMemoryWritten?: boolean;
+  loadTimingMs?: { preparation: number; adapterLoad: number };
   warning: string;
   ramOwnership?: RamOwnershipPreparation;
   /** Read-only, non-atomic F28P65x preparation/load snapshots, when available. */
@@ -327,6 +328,7 @@ export interface BatchItemResult {
   success: boolean;
   programUri?: string;
   loaded?: boolean;
+  loadTimingMs?: LoadedProgramInfo["loadTimingMs"];
   skipped?: boolean;
   skipReason?: string;
   error?: {

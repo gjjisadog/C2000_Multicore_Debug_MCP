@@ -815,6 +815,9 @@ export class DebugSessionManager {
     );
     let ownershipNote: string | undefined;
     let flashLoadEvidence: Record<string, unknown> | undefined;
+    const preparationStartedAt = performance.now();
+    let adapterLoadStartedAt: number | undefined;
+    let adapterLoadMs: number;
     try {
       if (pairedPrepared) {
         if (!session.flashProgrammingWindow?.prepared) {
@@ -828,9 +831,14 @@ export class DebugSessionManager {
       const limitFlashErase = !pairedPrepared && (flashImageWithoutSymbols ||
         (singleImage && coreId === F28P65X_CPU1_CORE_ID && core.coreName === "C28xx_CPU1"));
       const loadOptions = limitFlashErase || binaryLoadAddress !== undefined ? { binaryLoadAddress, limitFlashErase } : undefined;
+      // Once a write is attempted, only a new success can justify skipping a future write.
+      this.loadedPrograms.invalidateLatest(sessionId, coreId);
+      adapterLoadStartedAt = performance.now();
       const loaded = await this.adapter.loadProgram(session.adapterSession, coreId, normalizedUri, loadOptions);
+      adapterLoadMs = performance.now() - adapterLoadStartedAt;
       flashLoadEvidence = loaded?.flashLoadEvidence;
     } catch (error) {
+      const elapsedAdapterLoadMs = adapterLoadStartedAt === undefined ? undefined : performance.now() - adapterLoadStartedAt;
       this.quarantineFailedFlashSession(session, coreId, normalizedUri, error);
       if (error instanceof DebugMcpError && (
         error.code === "OwnerCoreNotConnected" ||
@@ -845,10 +853,12 @@ export class DebugSessionManager {
       throw new DebugMcpError("ProgramLoadFailed", `Program load failed for core ${coreId}`, {
         coreId,
         programUri: normalizedUri,
+        ...(elapsedAdapterLoadMs === undefined ? {} : { adapterLoadMs: elapsedAdapterLoadMs }),
         cause: toStructuredError(error)
       });
     }
     const metadata = await fileMetadata(normalizedUri);
+    const loadTimingMs = { preparation: adapterLoadStartedAt - preparationStartedAt, adapterLoad: adapterLoadMs };
     const warnings = ["This info is guaranteed only if program was loaded through this MCP."];
     if (ownershipNote) {
       warnings.push(ownershipNote);
@@ -867,11 +877,12 @@ export class DebugSessionManager {
       sha256: metadata.sha256,
       symbolsLoaded: !flashImageWithoutSymbols,
       targetMemoryWritten: true,
+      loadTimingMs,
       ...(flashLoadEvidence ? { flashLoadEvidence } : {}),
       warning: warnings.join(" ")
     };
     this.loadedPrograms.set(info);
-    this.logger.info("program loaded", { sessionId, coreId, programUri: normalizedUri, sha256: info.sha256,
+    this.logger.info("program loaded", { sessionId, coreId, programUri: normalizedUri, sha256: info.sha256, loadTimingMs,
       ...(flashLoadEvidence ? { flashLoadEvidence } : {}) });
     return info;
   }
@@ -884,6 +895,7 @@ export class DebugSessionManager {
     if (!this.adapter.refreshSessionForProgramLoad) {
       return;
     }
+    const refreshStartedAt = performance.now();
     const previousAdapterSession = session.adapterSession;
     const connectedCoreIds = Array.from(session.cores.values())
       .filter(candidate => candidate.connected)
@@ -931,7 +943,8 @@ export class DebugSessionManager {
       coreId,
       previousAdapterSessionId: previousAdapterSession.adapterSessionId,
       refreshedAdapterSessionId: refreshedAdapterSession.adapterSessionId,
-      reconnectedCoreIds: connectedCoreIds
+      reconnectedCoreIds: connectedCoreIds,
+      durationMs: performance.now() - refreshStartedAt
     });
   }
 
@@ -1126,14 +1139,15 @@ export class DebugSessionManager {
         // Preserve the normal ProgramFileNotFound result for missing images.
         continue;
       }
-      const existing = this.loadedPrograms.get(sessionId, program.coreId);
+      const latest = this.loadedPrograms.get(sessionId, program.coreId);
+      const existing = latest ?? this.loadedPrograms.getProgrammed(sessionId, program.coreId);
       if (!existing) {
         continue;
       }
       if (program.loadPolicy === "if-changed" && existing.programUri === normalizedProgramUri) {
         try {
           const metadata = await fileMetadata(normalizedProgramUri);
-          if (matchesLoadedProgram(program, normalizedProgramUri, metadata, existing)) {
+          if (matchesLoadedProgram(program, normalizedProgramUri, metadata, latest)) {
             continue;
           }
         } catch {
@@ -2647,7 +2661,8 @@ function matchesLoadedProgram(
   existing: LoadedProgramInfo | undefined
 ): boolean {
   return existing !== undefined && existing.programUri === normalizedUri &&
-    existing.fileMTime === metadata.fileMTime && existing.fileSize === metadata.fileSize &&
+    (program.loadPolicy === "if-changed" ? existing.targetMemoryWritten === true : existing.fileMTime === metadata.fileMTime) &&
+    existing.fileSize === metadata.fileSize &&
     existing.sha256 === metadata.sha256 && existing.binaryLoadAddress === program.binaryLoadAddress &&
     existing.flashBanks?.join() === (program.flashBanks && normalizeF28P65xFlashBanks(program.flashBanks).join());
 }

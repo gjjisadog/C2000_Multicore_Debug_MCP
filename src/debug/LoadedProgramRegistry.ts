@@ -20,6 +20,10 @@ export class LoadedProgramRegistry {
     return this.programmedPrograms.get(this.key(sessionId, coreId));
   }
 
+  invalidateLatest(sessionId: string, coreId: number) {
+    this.programs.delete(this.key(sessionId, coreId));
+  }
+
   deleteSession(sessionId: string) {
     for (const key of this.programs.keys()) {
       if (key.startsWith(`${sessionId}:`)) {
