@@ -143,6 +143,7 @@ describe("Hardware acceptance readiness script contract", () => {
     expect(source).toContain("readiness.nextCommand");
     expect(source).toContain("assertNextHardwareAcceptanceCommand(readiness.nextCommand)");
     expect(source).toContain("function assertNextHardwareAcceptanceCommand");
+    expect(source).toContain('assertEnvFlag(nextCommand, "C2000_HARDWARE_TEST")');
     expect(source).toContain('assertEnvFlag(nextCommand, "C2000_RUN_LAUNCH")');
     expect(source).toContain('assertEnvFlag(nextCommand, "C2000_RUN_ISOLATION")');
     expect(source).toContain("npm run acceptance:ccs:mcp");

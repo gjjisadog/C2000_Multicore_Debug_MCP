@@ -26,6 +26,7 @@ const client = new Client({ name: "c2000-mcp-hardware-acceptance", version: "0.1
 let sessionId: string | undefined;
 let launchSessionId: string | undefined;
 let primaryError: unknown;
+let result: Record<string, unknown>;
 
 try {
   await client.connect(transport);
@@ -116,7 +117,7 @@ try {
   assertSnapshotCoreState(initialSnapshot, [0, 2]);
   assertSnapshotLoadedPrograms(initialSnapshot, cpu1Program, cpu2Program);
 
-  const result: Record<string, unknown> = {
+  result = {
     transport: "mcp-stdio",
     mode: modeName(runIsolation, runLaunch),
     sessionId,
@@ -143,11 +144,7 @@ try {
   }
 
   if (runLaunch) {
-    const closeMain = structured(await callTool({
-      name: "c2000_closeDebugSession",
-      arguments: { sessionId }
-    }));
-    assertSuccess("c2000_closeDebugSession(main-before-launch)", closeMain, { preflight });
+    await closeDebugSession(sessionId);
     sessionId = undefined;
 
     const launch = structured(await callTool({
@@ -169,9 +166,11 @@ try {
       }
     }));
     result.launch = launch;
+    if (typeof launch.sessionId === "string" && launch.cleanedUp !== true && launch.cleanupFinalized !== true) {
+      launchSessionId = launch.sessionId;
+    }
     assertSuccessWithEvidence("c2000_launchMulticoreDebug", launch, result, { preflight });
     assert.equal(typeof launch.sessionId, "string");
-    launchSessionId = launch.sessionId as string;
     assert.equal(launch.programDiscovery.cpu1.selected, cpu1Program);
     assert.equal(launch.programDiscovery.cpu2.selected, cpu2Program);
     assertSnapshotCoreState(launch.snapshot, [0, 2]);
@@ -181,39 +180,40 @@ try {
       assertAcceptanceSummaryWithEvidence(launch.postLaunchChecks.verifyRunPauseIsolation.acceptanceSummary, result);
     }
   }
-
-  console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   primaryError = error;
   throw error;
 } finally {
-  if (sessionId) {
-    try {
-      await callTool({ name: "c2000_closeDebugSession", arguments: { sessionId } });
-    } catch (cleanupError) {
-      if (primaryError) {
-        process.stderr.write(`c2000_closeDebugSession cleanup failed after primary failure: ${formatCleanupError(cleanupError)}\n`);
-      } else {
-        throw cleanupError;
-      }
+  const cleanupErrors: unknown[] = [];
+  try {
+    const activeSessionId = launchSessionId ?? sessionId;
+    if (activeSessionId) {
+      await closeDebugSession(activeSessionId);
     }
+  } catch (error) {
+    cleanupErrors.push(error);
   }
-  if (launchSessionId) {
-    try {
-      await callTool({ name: "c2000_closeDebugSession", arguments: { sessionId: launchSessionId } });
-    } catch (cleanupError) {
-      if (primaryError) {
-        process.stderr.write(`c2000_closeDebugSession launch cleanup failed after primary failure: ${formatCleanupError(cleanupError)}\n`);
-      } else {
-        throw cleanupError;
-      }
-    }
-  }
-  await client.close();
+  await client.close().catch(error => { cleanupErrors.push(error); });
   const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
   if (stderr) {
     process.stderr.write(`${stderr}\n`);
   }
+  if (cleanupErrors.length > 0) {
+    if (!primaryError) throw cleanupErrors[0];
+    for (const error of cleanupErrors) {
+      process.stderr.write(`MCP acceptance cleanup failed after primary failure: ${formatCleanupError(error)}\n`);
+    }
+  }
+}
+
+console.log(JSON.stringify(result, null, 2));
+
+async function closeDebugSession(sessionId: string) {
+  const response = await callTool({ name: "c2000_closeDebugSession", arguments: { sessionId } });
+  const result = structured(response);
+  assertSuccess("c2000_closeDebugSession", result);
+  assert(!response.isError && result.closed === true && result.sessionId === sessionId,
+    `c2000_closeDebugSession did not confirm closure of ${sessionId}`);
 }
 
 function requiredProgram(envName: string, entry: { selected?: string; candidates: string[] }): string {

@@ -2765,6 +2765,7 @@ describe("tool handlers", () => {
         })
       })
     }));
+    expect(ready.nextCommand).toContain("C2000_HARDWARE_TEST='1'");
     expect(ready.nextCommand).not.toContain("C2000_MCP_CCXML_PATH=");
 
     const boardB = { boardId: "board-b", device: "F28374S", probeSerial: "CL650002", ccxmlPath: otherCcxmlPath,

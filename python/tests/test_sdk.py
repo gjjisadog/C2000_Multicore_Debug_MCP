@@ -3,10 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from c2000_hil.board import C2000Board
+from c2000_hil.client import DaemonClient
+from c2000_hil.errors import C2000HilError, DaemonUnavailable
 from c2000_hil import pytest_plugin
 
 
-class FakeClient:
+class FakeClient(DaemonClient):
     def __init__(self):
         self.calls = []
         self.timeout = 1.0
@@ -16,9 +18,14 @@ class FakeClient:
         self.calls.append(("health", {}))
         return {"status": "ready"}
 
-    def invoke(self, tool, arguments=None, timeout=None):
-        arguments = arguments or {}
+    def _rpc(self, method, params, timeout=None):
+        assert method == "invokeTool"
+        tool = params["toolName"]
+        arguments = params["arguments"]
         self.calls.append((tool, arguments))
+        return {"result": self.tool_result(tool, arguments)}
+
+    def tool_result(self, tool, arguments):
         if tool == "c2000_listBoards":
             return {"success": True, "boards": self.boards}
         if tool == "c2000_createDebugSession":
@@ -28,14 +35,12 @@ class FakeClient:
                 "adapterSessionId": "adapter-a",
                 "workerGeneration": 7,
             }
+        if tool == "c2000_closeDebugSession":
+            return {"success": True, "closed": True, "sessionId": arguments["sessionId"]}
         if tool == "c2000_waitUntilExpression":
-            return {
-                "success": True,
-                "matched": arguments["expected"] == 1,
-                "timedOut": arguments["expected"] != 1,
-                "coreName": "CPU2",
-                "lastResult": {"value": 1},
-            }
+            if arguments["expected"] == 1:
+                return {"success": True, "matched": True, "coreName": "CPU2", "result": {"value": 1}}
+            return {"success": False, "timedOut": True, "coreName": "CPU2", "lastResult": {"value": 1}}
         if tool == "c2000_submitTestPlan":
             return {"success": True, "jobId": "job-a"}
         if tool == "c2000_getTestRun":
@@ -43,7 +48,7 @@ class FakeClient:
         if tool == "c2000_getTestArtifacts":
             return {"success": True, "artifactExport": {"rootPath": "artifacts/job-a"}}
         if tool == "c2000_collectFailureBundle":
-            return {"success": True, "bundlePath": "artifacts/job-a/failure-bundle"}
+            return {"success": True, "bundleDirectory": "artifacts/job-a/failure-bundle"}
         return {"success": True}
 
 
@@ -67,11 +72,34 @@ def test_wait_for_variable_timeout_contract_and_job_cancel():
     board = C2000Board(client, "mock-a").acquire()
     matched = board.wait_for_variable(2, "g_ready", 1, timeout=0.2)
     assert matched.matched and matched.core_id == 2 and matched.core_name == "CPU2"
+    assert matched.value == 1
     timed_out = board.wait_for_variable(2, "g_ready", 0, timeout=0.2)
     assert timed_out.timed_out and not timed_out.matched
+    assert timed_out.value == 1
     board.submit_test_plan({"planVersion": 1})
     board.cancel_job()
     assert client.calls[-1] == ("c2000_cancelTestRun", {"jobId": "job-a"})
+
+
+@pytest.mark.parametrize("close_error", [DaemonUnavailable("DaemonUnavailable", "connection failed"), None])
+def test_board_release_can_retry_after_unconfirmed_close(monkeypatch, close_error):
+    client = FakeClient()
+    board = C2000Board(client, "mock-a").acquire()
+    original = client.tool_result
+
+    def unconfirmed_close(tool, arguments):
+        if close_error:
+            raise close_error
+        return {"success": True, "closed": False, "sessionId": arguments["sessionId"]}
+
+    monkeypatch.setattr(client, "tool_result", unconfirmed_close)
+    with pytest.raises(C2000HilError):
+        board.release()
+    assert board.session_id == "session-a" and not board.released
+    monkeypatch.setattr(client, "tool_result", original)
+    board.release()
+    assert board.session_id is None and board.released
+    assert [name for name, _ in client.calls].count("c2000_closeDebugSession") == 2
 
 
 def test_failure_attachment_keeps_job_and_paths():

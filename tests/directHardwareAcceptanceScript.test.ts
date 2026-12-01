@@ -1,7 +1,29 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { runHardwarePreflight } from "../src/hardware/preflight.js";
+
+vi.mock("../scripts/hardware-opt-in.js", () => ({
+  requireHardwareOptIn: vi.fn(),
+  requireSupportedHardwareRuntime: vi.fn()
+}));
+vi.mock("../src/config/config.loader.js", () => ({
+  loadConfig: async () => ({ ccs: { ccxmlPath: "unused.ccxml" } })
+}));
+vi.mock("../src/hardware/preflight.js", () => ({ runHardwarePreflight: vi.fn() }));
 
 describe("Direct hardware acceptance script contract", () => {
+  test("rejects swapped CPU images before preflight or target access", async () => {
+    vi.stubEnv("C2000_CPU1_OUT", "test_cpu2_RAM.out");
+    vi.stubEnv("C2000_CPU2_OUT", "test_cpu1_RAM.out");
+    try {
+      await expect(import("../scripts/ccs-hardware-acceptance.js"))
+        .rejects.toThrow("CPU1 selection is labeled for CPU2");
+      expect(runHardwarePreflight).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("keeps direct CCS hardware acceptance aligned with MCP stdio acceptance checks", async () => {
     const packageJson = JSON.parse(await readFile("package.json", "utf8")) as { scripts: Record<string, string> };
     const source = await readFile("scripts/ccs-hardware-acceptance.ts", "utf8");
@@ -103,7 +125,7 @@ describe("Direct hardware acceptance script contract", () => {
     expect(source.indexOf("result.launch = launch")).toBeLessThan(source.indexOf('assertSuccessWithEvidence("c2000_launchMulticoreDebug", launch, result, { preflight })'));
     expect(source).toContain("result.programDiscovery = programDiscovery");
     expect(source).toContain("let launchSessionId: string | undefined");
-    expect(source).toContain("await tools.closeDebugSession({ sessionId: launchSessionId })");
+    expect(source).toContain("await closeDebugSession(activeSessionId)");
     expect(source).toContain('"c2000_runCore", "core", "execution-control", ["sessionId", "coreId"], ["coreId", "coreName"]');
     expect(source).toContain('"c2000_continue", "core", "execution-control", ["sessionId", "coreId"], ["coreId", "coreName"]');
     expect(source).toContain('"c2000_haltCore", "core", "execution-control", ["sessionId", "coreId"], ["coreId", "coreName"]');
@@ -140,6 +162,7 @@ describe("Direct hardware acceptance script contract", () => {
     expect(source).toContain("let primaryError: unknown");
     expect(source).toContain("primaryError = error");
     expect(source).toContain("await tools.closeDebugSession({ sessionId })");
+    expect(source).toContain("result.closed === true && result.sessionId === sessionId");
     expect(source).toContain("if (primaryError)");
     expect(source).toContain("c2000_closeDebugSession cleanup failed after primary failure");
     expect(source).toContain("throw cleanupError");

@@ -291,6 +291,7 @@ function formatError(error: unknown): string {
 function assertNextHardwareAcceptanceCommand(value: unknown) {
   assert.equal(typeof value, "string", "readiness.nextCommand must be a string");
   const nextCommand = value as string;
+  assertEnvFlag(nextCommand, "C2000_HARDWARE_TEST");
   assertEnvFlag(nextCommand, "C2000_RUN_LAUNCH");
   assertEnvFlag(nextCommand, "C2000_RUN_ISOLATION");
   assert(nextCommand.includes("npm run acceptance:ccs:mcp"), "readiness.nextCommand must run MCP hardware acceptance");

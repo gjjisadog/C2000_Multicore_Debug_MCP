@@ -13,8 +13,9 @@ import { fileMetadata } from "../utils/fileHash.js";
 import { normalizeProgramUri } from "../utils/pathUtils.js";
 import type { TargetProgramMutation } from "../boards/types.js";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { z } from "zod";
-import { cycleBoardPowerSchema, confirmManualPowerCycleSchema, launchAndRunIpcAcceptanceSchema, releaseBoardLeaseSchema } from "../mcp/toolSchemas.js";
+import { cycleBoardPowerSchema, confirmManualPowerCycleSchema, launchAndRunIpcAcceptanceSchema, launchMultiBoardDebugSchema, releaseBoardLeaseSchema } from "../mcp/toolSchemas.js";
 import { resolveIpcStartupPreset } from "../workflows/startupProfiles.js";
 import type { TestRunRepository } from "../storage/repositories/TestRunRepository.js";
 import type { EventRepository } from "../storage/repositories/EventRepository.js";
@@ -122,7 +123,15 @@ export class DaemonToolRouter implements C2000ToolInvoker {
         throw error;
       }
     }
-    const boardIds = this.boardIdsForInvocation(toolName, input);
+    const multiBoardLaunch = toolName === "c2000_launchMultiBoardDebug" ? launchMultiBoardDebugSchema.parse(input) : undefined;
+    const boardIds = multiBoardLaunch
+      ? multiBoardLaunch.boards.map(board => this.findBoardId(board))
+      : this.boardIdsForInvocation(toolName, input);
+    if (multiBoardLaunch && new Set(boardIds).size !== boardIds.length) {
+      throw new DebugMcpError("DuplicateBoardId", "Each multi-board launch entry must select a different registered board", {
+        boardIds, targetAccessAttempted: false
+      });
+    }
     for (const boardId of boardIds) {
       if (this.leaseReleaseInProgress.has(boardId)) {
         throw new DebugMcpError("BoardLeased", "The owning debug session is closing", { boardId, targetAccessAttempted: false });
@@ -146,7 +155,9 @@ export class DaemonToolRouter implements C2000ToolInvoker {
     }
     for (const boardId of boardIds) this.activeBoardCommands.set(boardId, (this.activeBoardCommands.get(boardId) ?? 0) + 1);
     try {
-      const result = await this.invokeToolInternal(toolName, input);
+      const result = multiBoardLaunch
+        ? await this.launchMultiBoard(multiBoardLaunch, boardIds)
+        : await this.invokeToolInternal(toolName, input);
       this.recordAnalytics({ toolName, input, result, durationMs: Date.now() - startedAt });
       return result;
     } catch (error) {
@@ -334,9 +345,6 @@ export class DaemonToolRouter implements C2000ToolInvoker {
       return session ? [session.boardId] : [];
     }
     if (typeof values.boardId === "string") return [values.boardId];
-    if (toolName === "c2000_launchMultiBoardDebug" && Array.isArray(values.boards)) {
-      return [...new Set(values.boards.map(item => record(item).boardId).filter((id): id is string => typeof id === "string"))];
-    }
     if (["c2000_createDebugSession", "c2000_launchMulticoreDebug", "c2000_launchMulticoreDebugSafe", "c2000_launchMulticoreDebugWithActions", "c2000_launchAndRunIpcAcceptance", "c2000_launchResidentIpcDebug"].includes(toolName)) {
       const boards = this.registry.list();
       return boards.length === 1 ? [boards[0]!.boardId] : [];
@@ -386,9 +394,6 @@ export class DaemonToolRouter implements C2000ToolInvoker {
         if (toolName === "c2000_readEradProfile") return this.erad.read(input);
         return this.erad.export(input);
       }
-    }
-    if (toolName === "c2000_launchMultiBoardDebug") {
-      return this.launchMultiBoard(input);
     }
     const sessionId = record(input).sessionId;
     if (typeof sessionId === "string") {
@@ -1193,57 +1198,62 @@ export class DaemonToolRouter implements C2000ToolInvoker {
     }
   }
 
-  private async launchMultiBoard(input: unknown): Promise<Record<string, unknown>> {
-    const values = record(input);
-    const boards = Array.isArray(values.boards) ? values.boards : [];
-    if (boards.length === 0) return this.local.invokeTool("c2000_launchMultiBoardDebug", input);
-    const results: Array<Record<string, unknown>> = await Promise.all(boards.map(async boardInput => {
-      const boardValues = record(boardInput);
-      const boardId = this.findBoardId(boardValues);
-      const workerInput = {
-        boardId,
-        ccsInstallPath: values.ccsInstallPath,
-        sessionName: boardValues.sessionName,
-        cores: boardValues.cores
-      };
-      const timeoutMs = this.workers.commandTimeoutMs("c2000_launchMulticoreDebug", workerInput);
-      const interactive = await this.acquireInteractiveLease(boardId, leaseTtlMs(timeoutMs));
+  private async launchMultiBoard(input: z.infer<typeof launchMultiBoardDebugSchema>, boardIds: string[]): Promise<Record<string, unknown>> {
+    const results: Array<Record<string, unknown>> = [];
+    for (const [index, board] of input.boards.entries()) {
+      const boardId = boardIds[index]!;
       try {
-        const result = await this.workers.invokeBoard(boardId, "c2000_launchMulticoreDebug", {
-          ...workerInput,
-          __leaseContext: interactive.context
-        }, timeoutMs);
-        this.recordTargetMutation(boardId, "c2000_launchMulticoreDebug", boardInput, result);
-        const sessionPersisted = this.persistCreatedSession(boardId, boardInput, result);
-        if (sessionPersisted && typeof result.sessionId === "string") {
-          this.interactiveLeases.set(result.sessionId, interactive);
-        } else {
-          this.releaseLease(interactive);
-        }
-        return { boardId, probeSerial: this.registry.get(boardId).probeSerial, ...result };
+        // Earlier board launches can await a worker while registrations change.
+        this.findBoardId({ ...board, boardId });
+        const result = await this.invokeToolInternal("c2000_launchMulticoreDebug", {
+          ...board, boardId, ccsInstallPath: input.ccsInstallPath
+        });
+        results.push({ ...result, boardId, probeSerial: board.probeSerial });
       } catch (error) {
-        this.invalidateTargetIdentityAfterFailure(boardId, "c2000_launchMulticoreDebug", boardInput);
-        this.releaseLease(interactive);
-        throw error;
+        results.push({ success: false, boardId, probeSerial: board.probeSerial, error: toStructuredError(error) });
       }
-    }));
+      if (input.rollbackOnFailure && results.at(-1)?.success !== true) break;
+    }
     const failed = results.filter(result => result.success !== true);
+    const rollback: Array<Record<string, unknown>> = [];
+    if (failed.length > 0 && input.rollbackOnFailure) {
+      for (const { sessionId, boardId } of [...results].reverse()) {
+        if (typeof sessionId !== "string" || !this.interactiveLeases.has(sessionId)) continue;
+        try {
+          const close = await this.invokeToolInternal("c2000_closeDebugSession", { sessionId });
+          const closed = isConfirmedSessionClose(close, sessionId);
+          rollback.push({ boardId, sessionId, closed, ...(!closed ? { close } : {}) });
+        } catch (error) {
+          rollback.push({ boardId, sessionId, closed: false, error: toStructuredError(error) });
+        }
+      }
+    }
     return {
       success: failed.length === 0,
       timestamp: new Date().toISOString(),
       workflow: "c2000_launchMultiBoardDebug",
       results,
+      ...(rollback.length > 0 ? { rollback } : {}),
       ...(failed.length ? { error: { code: "BatchOperationFailed", message: `${failed.length} board launch(es) failed`, details: { failed } } } : {})
     };
   }
 
-  private findBoardId(input: Record<string, unknown>): string {
-    if (typeof input.boardId === "string") return this.selectBoard(input.boardId)!;
-    if (typeof input.probeSerial === "string") {
-      const board = this.registry.list().find(candidate => candidate.probeSerial === input.probeSerial);
-      if (board) return board.boardId;
+  private findBoardId(input: z.infer<typeof launchMultiBoardDebugSchema>["boards"][number]): string {
+    const board = input.boardId
+      ? this.registry.get(this.selectBoard(input.boardId))
+      : this.registry.list().find(candidate => candidate.probeSerial === input.probeSerial);
+    if (!board) {
+      throw new DebugMcpError("ProbeBindingMissing", "Multi-board launch entry does not map to a registered board", {
+        probeSerial: input.probeSerial, targetAccessAttempted: false
+      });
     }
-    throw new DebugMcpError("ProbeBindingMissing", "Multi-board launch entry does not map to a registered board", { boardId: input.boardId, probeSerial: input.probeSerial });
+    if (board.probeSerial !== input.probeSerial || path.resolve(board.ccxmlPath) !== path.resolve(input.ccxmlPath)) {
+      throw new DebugMcpError("ProbeBindingInvalid", "Multi-board launch must use the registered board's probe serial and CCXML", {
+        boardId: board.boardId, expectedProbeSerial: board.probeSerial, registeredCcxml: board.ccxmlPath,
+        probeSerial: input.probeSerial, ccxmlPath: input.ccxmlPath, targetAccessAttempted: false
+      });
+    }
+    return board.boardId;
   }
 }
 

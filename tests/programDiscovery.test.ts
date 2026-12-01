@@ -180,6 +180,14 @@ describe("hardware acceptance program discovery", () => {
     }
   });
 
+  test("rejects mixed configurations encoded at the end of image filenames", () => {
+    const result = validateProgramPair("/build/RAM/drive_cpu1_RAM.out", "/build/RAM/drive_cpu2_FLASH.out", "F28P65x");
+    expect(result).toMatchObject({
+      compatible: false,
+      issues: ["CPU1/CPU2 configuration mismatch: RAM vs FLASH"]
+    });
+  });
+
   test("rejects known different models within the F28P65x family", () => {
     const result = validateProgramPair("F28P650DK8/cpu1.out", "F28P650DK9/cpu2.out", "F28P65x");
     expect(result).toMatchObject({

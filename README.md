@@ -2328,7 +2328,7 @@ C2000_MCP_CCS_INSTALL_PATH="/absolute/path/to/ccs" \
 npm run acceptance:preflight
 ```
 
-Before running target-touching acceptance, use the MCP stdio readiness check. It is read-only: it starts the built MCP server, checks `c2000_getToolContracts`, calls `c2000_getAcceptanceReadiness`, and prints `readyForHardwareAcceptance`, `blockers`, and the exact next command. The script also asserts that `nextCommand` enables both `C2000_RUN_LAUNCH=1` and `C2000_RUN_ISOLATION=1` and runs `npm run acceptance:ccs:mcp`, so a malformed handoff to hardware acceptance fails before the target is touched. It does not create a debug session, connect cores, load programs, run, pause, or reset:
+Before running target-touching acceptance, use the MCP stdio readiness check. It is read-only: it starts the built MCP server, checks `c2000_getToolContracts`, calls `c2000_getAcceptanceReadiness`, and prints `readyForHardwareAcceptance`, `blockers`, and the exact next command. The script verifies that `nextCommand` includes `C2000_HARDWARE_TEST=1`, `C2000_RUN_LAUNCH=1`, and `C2000_RUN_ISOLATION=1` and runs `npm run acceptance:ccs:mcp`. It does not create a debug session, connect cores, load programs, run, pause, or reset:
 
 ```bash
 C2000_HARDWARE_TEST=1 npm run acceptance:ready

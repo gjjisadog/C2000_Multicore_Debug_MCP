@@ -2834,6 +2834,7 @@ function hardwareAcceptanceCommand(options: {
   allowExistingDebugProcesses?: boolean;
 }): string {
   const assignments = [
+    ["C2000_HARDWARE_TEST", "1"],
     ["C2000_RUN_LAUNCH", "1"],
     ["C2000_RUN_ISOLATION", "1"],
     ["C2000_BOARD_ID", options.boardId],

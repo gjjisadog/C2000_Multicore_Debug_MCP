@@ -34,7 +34,13 @@ class DaemonClient:
         result = envelope.get("result") if isinstance(envelope, dict) else None
         if not isinstance(result, dict):
             raise C2000HilError("DaemonProtocolError", "Daemon tool response did not contain a result object")
-        if result.get("success") is False:
+        # The expression tool reports a normal wait timeout as an unmatched result.
+        wait_timed_out = (
+            tool_name == "c2000_waitUntilExpression"
+            and result.get("timedOut") is True
+            and not result.get("error")
+        )
+        if result.get("success") is False and not wait_timed_out:
             error = result.get("error") or {}
             raise C2000HilError(
                 str(error.get("code", "ToolFailed")),

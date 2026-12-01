@@ -26,6 +26,80 @@ afterEach(async () => {
   );
 });
 
+describe("multi-board launch routing", () => {
+  const boardA = {
+    boardId: "board-a", probeSerial: "CL650001", ccxmlPath: "board-a.ccxml",
+    cores: [{ coreId: 0, coreName: "CPU1", load: false }]
+  };
+  const boardB = {
+    boardId: "board-b", probeSerial: "CL650002", ccxmlPath: "board-b.ccxml",
+    cores: boardA.cores
+  };
+
+  test.each([
+    { ...boardB, probeSerial: boardA.probeSerial },
+    { ...boardB, ccxmlPath: boardA.ccxmlPath }
+  ])("validates every board's routing before launching the batch", async invalidBoard => {
+    const { registry, workers, sessions, local, store } = await makeFixture();
+    try {
+      registry.register({ ...boardB, device: "F28P65x", tags: [] });
+      const calls: string[] = [];
+      workers.invokeBoard = async boardId => { calls.push(boardId); return { success: true }; };
+      const router = new DaemonToolRouter(local, registry, workers, sessions);
+      await expect(router.invokeTool("c2000_launchMultiBoardDebug", { boards: [boardA, invalidBoard] }))
+        .rejects.toMatchObject({ code: "ProbeBindingInvalid", details: { boardId: "board-b", targetAccessAttempted: false } });
+      expect(calls).toEqual([]);
+      expect(registry.get("board-a").currentLeaseId).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    { rollbackOnFailure: undefined, workerThrows: false, rolledBack: true },
+    { rollbackOnFailure: true, workerThrows: true, rolledBack: true },
+    { rollbackOnFailure: false, workerThrows: false, rolledBack: false }
+  ])("handles partial startup with rollback=$rollbackOnFailure and workerThrows=$workerThrows", async ({ rollbackOnFailure, workerThrows, rolledBack }) => {
+    const { registry, workers, sessions, local, store } = await makeFixture();
+    try {
+      registry.register({ ...boardB, device: "F28P65x", tags: [] });
+      registry.setWorker("board-b", "worker-1");
+      const calls: string[] = [];
+      workers.invokeBoard = async (boardId, toolName) => {
+        calls.push(`${boardId}:${toolName}`);
+        if (toolName === "c2000_closeDebugSession") return { success: true, closed: true, sessionId: "dbg-a" };
+        if (boardId === "board-a") return { success: true, sessionId: "dbg-a" };
+        if (workerThrows) throw new Error("worker unavailable");
+        return { success: false, sessionId: "dbg-b", cleanedUp: true };
+      };
+      const router = new DaemonToolRouter(local, registry, workers, sessions);
+      const result = await router.invokeTool("c2000_launchMultiBoardDebug", {
+        boards: [boardA, { ...boardB, boardId: undefined }], rollbackOnFailure
+      });
+      expect(result).toMatchObject({
+        success: false,
+        results: [{ boardId: "board-a", success: true }, { boardId: "board-b", success: false }]
+      });
+      expect(calls).toEqual([
+        "board-a:c2000_launchMulticoreDebug", "board-b:c2000_launchMulticoreDebug",
+        ...(rolledBack ? ["board-a:c2000_closeDebugSession"] : [])
+      ]);
+      expect(registry.get("board-b").currentLeaseId).toBeUndefined();
+      expect(sessions.get("dbg-b")).toBeUndefined();
+      expect(sessions.get("dbg-a")?.status).toBe(rolledBack ? "CLOSED" : "OPEN");
+      if (rolledBack) {
+        expect(result.rollback).toEqual([{ boardId: "board-a", sessionId: "dbg-a", closed: true }]);
+        expect(registry.get("board-a").currentLeaseId).toBeUndefined();
+      } else {
+        expect(result.rollback).toBeUndefined();
+        expect(registry.get("board-a").currentLeaseId).toEqual(expect.any(String));
+      }
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("board lease release", () => {
   test("refuses to close a session while a command is in flight", async () => {
     const { local, registry, workers, sessions, store } = await makeFixture();

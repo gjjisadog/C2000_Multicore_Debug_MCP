@@ -5,10 +5,10 @@ import { buildAcceptanceEvidencePlan, getDebugBoundary } from "../src/debug/boun
 import { getToolContracts } from "../src/mcp/tools.js";
 import { acceptanceMcpEnvironment, acceptanceReadinessArguments } from "../scripts/ccs-acceptance-environment.js";
 
-const { callTool } = vi.hoisted(() => ({ callTool: vi.fn() }));
+const { callTool, close } = vi.hoisted(() => ({ callTool: vi.fn(), close: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({ Client: class {
   connect = vi.fn();
-  close = vi.fn().mockResolvedValue(undefined);
+  close = close;
   callTool = callTool;
 } }));
 vi.mock("@modelcontextprotocol/sdk/client/stdio.js", () => ({
@@ -202,7 +202,7 @@ describe("MCP hardware acceptance script contract", () => {
     expect(source).toContain("result.launch = launch");
     expect(source).toContain("result.programDiscovery = programDiscovery");
     expect(source).toContain("let launchSessionId: string | undefined");
-    expect(source).toContain('await callTool({ name: "c2000_closeDebugSession", arguments: { sessionId: launchSessionId } })');
+    expect(source).toContain("await closeDebugSession(activeSessionId)");
   });
 
   test("prints a machine-readable isolation acceptance summary", async () => {
@@ -308,14 +308,71 @@ describe("MCP hardware acceptance script contract", () => {
     expect(source).toContain("function assertBatchCoreResults");
   });
 
-  test("does not let cleanup failures hide the primary MCP hardware acceptance failure", async () => {
-    const source = await readFile("scripts/ccs-mcp-hardware-acceptance.ts", "utf8");
-
-    expect(source).toContain("let primaryError: unknown");
-    expect(source).toContain("primaryError = error");
-    expect(source).toContain('await callTool({ name: "c2000_closeDebugSession", arguments: { sessionId } })');
-    expect(source).toContain("if (primaryError)");
-    expect(source).toContain("c2000_closeDebugSession cleanup failed after primary failure");
-    expect(source).toContain("throw cleanupError");
+  test.each(["closed", "close failed", "workflow failed"])("reports the correct outcome when %s", async outcome => {
+    vi.resetModules();
+    close.mockClear();
+    vi.stubEnv("C2000_RUN_LAUNCH", undefined);
+    vi.stubEnv("C2000_RUN_ISOLATION", undefined);
+    const sessionId = "dbg-test";
+    const adapterSessionId = "adapter-test";
+    const cores = [0, 2].map((coreId, index) => {
+      const coreName = `C28xx_CPU${index + 1}`;
+      const programUri = `cpu${index + 1}.out`;
+      return {
+        coreId, coreName, corePattern: coreName, targetSelector: coreName,
+        debugSessionKey: `${adapterSessionId}:${coreId}`,
+        success: true, connected: true, state: "Halted", pc: "0x1234",
+        loadedProgram: programUri, loadedProgramInfo: { coreId, programUri, sha256: "a".repeat(64), symbolsLoaded: true }
+      };
+    });
+    const responses: Record<string, object> = {
+      c2000_getToolContracts: { tools: getToolContracts() },
+      c2000_getAcceptanceReadiness: {
+        readyForHardwareAcceptance: true,
+        nextLaunchArguments: { boardId: "registered-board" },
+        programDiscovery: { cpu1: { selected: "cpu1.out" }, cpu2: { selected: "cpu2.out" } },
+        preflight: {}
+      },
+      c2000_getDebugBoundary: getDebugBoundary(),
+      c2000_getAcceptanceEvidence: buildAcceptanceEvidencePlan(),
+      c2000_createDebugSession: { sessionId },
+      c2000_getSessionTopology: {
+        adapterSessionId, adapterName: "ccs-scripting", debugSessionRoute: "sessionId -> adapterSessionId -> coreId -> DebugSession", cores
+      },
+      c2000_connectCores: { results: cores },
+      c2000_loadPrograms: { results: cores },
+      c2000_getMulticoreSnapshot: { cores }
+    };
+    callTool.mockImplementation(async ({ name }) => {
+      if (name === "c2000_getMulticoreSnapshot" && outcome === "workflow failed") throw new Error("snapshot failed");
+      if (name === "c2000_closeDebugSession") {
+        return outcome === "closed"
+          ? { structuredContent: { success: true, closed: true, sessionId } }
+          : { isError: true, structuredContent: { success: false, error: { message: "probe cleanup failed" } } };
+      }
+      return { structuredContent: { success: true, ...responses[name] } };
+    });
+    const output = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const run = import("../scripts/ccs-mcp-hardware-acceptance.js");
+      if (outcome === "closed") {
+        await run;
+        expect(output).toHaveBeenCalledOnce();
+      } else {
+        await expect(run).rejects.toThrow(outcome === "close failed" ? "probe cleanup failed" : "snapshot failed");
+        expect(output).not.toHaveBeenCalled();
+      }
+      expect(callTool).toHaveBeenLastCalledWith(
+        { name: "c2000_closeDebugSession", arguments: { sessionId } }, undefined, expect.any(Object)
+      );
+      expect(close).toHaveBeenCalledOnce();
+      if (outcome === "workflow failed") {
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining("probe cleanup failed"));
+      }
+    } finally {
+      output.mockRestore();
+      stderr.mockRestore();
+    }
   });
 });

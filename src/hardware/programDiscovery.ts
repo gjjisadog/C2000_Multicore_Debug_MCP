@@ -102,7 +102,8 @@ export function describeProgramArtifact(artifactPath: string): ProgramArtifactId
       ? "cpu2"
       : undefined;
   const device = normalized.match(/(?:^|[^a-z0-9])(?:tms320)?((?:f28p|f283|f280)\d+[a-z0-9]*)(?:[^a-z0-9]|$)/)?.[1];
-  const configurationMatch = normalized.match(/(?:^|[\/_-])(ram|flash)(?:[\/_-]|$)/)?.[1];
+  const configurationLabel = /(?:^|[\/_-])(ram|flash)(?:[\/_-]|$)/;
+  const configurationMatch = filename.match(configurationLabel)?.[1] ?? normalized.match(configurationLabel)?.[1];
   const example = filename
     .replace(/(?:cpu1|cpu2|c28x1|c28x2)/g, "")
     .replace(/(?:tms320)?(?:f28p|f283|f280)\d+[a-z0-9]*/g, "")

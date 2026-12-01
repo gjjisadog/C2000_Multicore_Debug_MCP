@@ -11,7 +11,7 @@ import { hasBlockingDebugProcesses, formatDebugProcessOwners, runHardwarePreflig
 import { createToolHandlers } from "../src/mcp/toolHandlers.js";
 import { getToolContracts } from "../src/mcp/tools.js";
 import { loadConfig } from "../src/config/config.loader.js";
-import { normalizeWorkspacePath } from "../src/utils/pathUtils.js";
+import { normalizeProgramUri, normalizeWorkspacePath } from "../src/utils/pathUtils.js";
 import { requireHardwareOptIn, requireSupportedHardwareRuntime } from "./hardware-opt-in.js";
 
 requireHardwareOptIn({ operation: "acceptance:ccs" });
@@ -21,13 +21,16 @@ const { installPath: ccsInstallPath, ccxmlPath, dssTimeoutMs = 300000 } = config
 assert(ccxmlPath, "Direct CCS acceptance requires ccs.ccxmlPath or C2000_MCP_CCXML_PATH");
 const workspacePath = normalizeWorkspacePath(config.ccs.workspacePath);
 const searchRoots = resolveProgramSearchRoots(config.programSearchRoots, workspacePath);
+const { C2000_CPU1_OUT, C2000_CPU2_OUT } = process.env;
 const programDiscovery = await discoverAcceptancePrograms({
-  cpu1Program: process.env.C2000_CPU1_OUT,
-  cpu2Program: process.env.C2000_CPU2_OUT,
+  cpu1Program: C2000_CPU1_OUT ? normalizeProgramUri(C2000_CPU1_OUT, workspacePath) : undefined,
+  cpu2Program: C2000_CPU2_OUT ? normalizeProgramUri(C2000_CPU2_OUT, workspacePath) : undefined,
   searchRoots
 });
 const cpu1Program = requiredProgram("C2000_CPU1_OUT", programDiscovery.cpu1);
 const cpu2Program = requiredProgram("C2000_CPU2_OUT", programDiscovery.cpu2);
+assert(programDiscovery.pairing?.compatible === true,
+  `Incompatible CPU1/CPU2 programs: ${programDiscovery.pairing?.issues.join("; ")}`);
 const runIsolation = process.env.C2000_RUN_ISOLATION === "1";
 const runLaunch = process.env.C2000_RUN_LAUNCH === "1";
 const allowExistingDebugProcesses = process.env.C2000_ALLOW_EXISTING_DEBUG_PROCESSES === "1";
@@ -66,6 +69,7 @@ assertExplicitAcceptanceEvidenceIds(acceptanceEvidence);
 let sessionId: string | undefined;
 let launchSessionId: string | undefined;
 let primaryError: unknown;
+let result: Record<string, unknown>;
 
 try {
   const created = await tools.createDebugSession({
@@ -100,7 +104,7 @@ try {
   assertSnapshotCoreState(initialSnapshot, [0, 2]);
   assertSnapshotLoadedPrograms(initialSnapshot, cpu1Program, cpu2Program);
 
-  const result: Record<string, unknown> = {
+  result = {
     mode: modeName(runIsolation, runLaunch),
     sessionId: createdSessionId,
     toolContracts: contracts,
@@ -125,8 +129,7 @@ try {
   }
 
   if (runLaunch) {
-    const closeMain = await tools.closeDebugSession({ sessionId: createdSessionId });
-    assertSuccess("c2000_closeDebugSession(main-before-launch)", closeMain, { preflight });
+    await closeDebugSession(createdSessionId);
     sessionId = undefined;
 
     const launch = await tools.launchMulticoreDebug({
@@ -145,9 +148,11 @@ try {
       postLaunchChecks: runIsolation ? { verifyRunPauseIsolation: {} } : undefined
     });
     result.launch = launch;
+    if (typeof launch.sessionId === "string" && launch.cleanedUp !== true) {
+      launchSessionId = launch.sessionId;
+    }
     assertSuccessWithEvidence("c2000_launchMulticoreDebug", launch, result, { preflight });
     assert.equal(typeof launch.sessionId, "string");
-    launchSessionId = launch.sessionId as string;
     assert.equal(launch.programDiscovery.cpu1.selected, cpu1Program);
     assert.equal(launch.programDiscovery.cpu2.selected, cpu2Program);
     assertSnapshotCoreState(launch.snapshot, [0, 2]);
@@ -157,15 +162,14 @@ try {
       assertAcceptanceSummaryWithEvidence(launch.postLaunchChecks.verifyRunPauseIsolation.acceptanceSummary, result);
     }
   }
-
-  console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   primaryError = error;
   throw error;
 } finally {
-  if (sessionId) {
+  const activeSessionId = launchSessionId ?? sessionId;
+  if (activeSessionId) {
     try {
-      await tools.closeDebugSession({ sessionId });
+      await closeDebugSession(activeSessionId);
     } catch (cleanupError) {
       if (primaryError) {
         process.stderr.write(`c2000_closeDebugSession cleanup failed after primary failure: ${formatCleanupError(cleanupError)}\n`);
@@ -174,17 +178,15 @@ try {
       }
     }
   }
-  if (launchSessionId) {
-    try {
-      await tools.closeDebugSession({ sessionId: launchSessionId });
-    } catch (cleanupError) {
-      if (primaryError) {
-        process.stderr.write(`c2000_closeDebugSession launch cleanup failed after primary failure: ${formatCleanupError(cleanupError)}\n`);
-      } else {
-        throw cleanupError;
-      }
-    }
-  }
+}
+
+console.log(JSON.stringify(result, null, 2));
+
+async function closeDebugSession(sessionId: string) {
+  const result = await tools.closeDebugSession({ sessionId });
+  assertSuccess("c2000_closeDebugSession", result);
+  assert(result.closed === true && result.sessionId === sessionId,
+    `c2000_closeDebugSession did not confirm closure of ${sessionId}`);
 }
 
 function requiredProgram(envName: string, entry: { selected?: string; candidates: string[] }): string {

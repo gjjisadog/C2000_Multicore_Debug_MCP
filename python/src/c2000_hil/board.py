@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .client import DaemonClient
+from .errors import C2000HilError
 from .models import FailureAttachment, VariableMatch
 
 
@@ -46,11 +47,15 @@ class C2000Board:
         if not self.session_id or self.released:
             return
         session_id = self.session_id
+        result = self.client.invoke("c2000_closeDebugSession", {"sessionId": session_id})
+        if (
+            result.get("success") is not True
+            or result.get("closed") is not True
+            or result.get("sessionId") != session_id
+        ):
+            raise C2000HilError("SessionCloseUnconfirmed", f"Daemon did not confirm closure of {session_id}")
         self.released = True
-        try:
-            self.client.invoke("c2000_closeDebugSession", {"sessionId": session_id})
-        finally:
-            self.session_id = None
+        self.session_id = None
 
     def submit_test_plan(self, plan: dict) -> dict:
         result = self.client.invoke("c2000_submitTestPlan", {"plan": plan})
@@ -99,7 +104,7 @@ class C2000Board:
             },
             timeout=max(timeout + 2.0, self.client.timeout),
         )
-        last = raw.get("lastResult")
+        last = raw.get("result", raw.get("lastResult"))
         value = last.get("value") if isinstance(last, dict) else None
         return VariableMatch(
             matched=bool(raw.get("matched")),
@@ -135,7 +140,7 @@ class C2000Board:
             self.last_job_id,
             result,
             _optional_string(artifact_path),
-            _optional_string(bundle.get("bundlePath") if isinstance(bundle, dict) else None),
+            _optional_string(bundle.get("bundleDirectory") if isinstance(bundle, dict) else None),
         )
 
     def _session(self) -> str:
