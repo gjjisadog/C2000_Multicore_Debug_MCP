@@ -1246,7 +1246,7 @@ High-level one-shot workflows use `sessionMode: "ephemeral"` by default and clos
 
 The CCS adapter uses operation-specific timeouts under `ccs.timeouts`: short state/expression/address/shutdown deadlines remain independent from the long program-load deadline. `C2000_MCP_DSS_TIMEOUT_MS` remains a compatibility fallback. The board worker command floor is 60 seconds, and load/launch workflows automatically receive an outer timeout envelope large enough for their nested CCS startup, connect, reset, and per-program load budgets.
 
-Persistent DSS now keeps one request-correlated TCP channel per explicit core. Commands on one core are serialized, responses are matched by `requestId`, and one reconnect is attempted without changing the bound `coreId`/`coreName`. Expression reads use one `evaluateMany` DSS command per core. Adaptive IPC polling groups and deduplicates conditions, using 50 ms through 500 ms, 100 ms through 2 seconds, then 250 ms unless a schedule is supplied.
+Persistent DSS keeps one request-correlated TCP channel per explicit core. Commands on one core are serialized and responses are matched by `requestId`. A later command can reconnect to the same `coreId`/`coreName`. Symbol expressions use one `evaluateMany` DSS command per core. Raw-address expressions use one DSS request per group of up to 32 reads with independent per-address results. Adaptive IPC polling groups and deduplicates conditions, using 50 ms through 500 ms, 100 ms through 2 seconds, then 250 ms unless a schedule is supplied.
 
 `c2000_waitForExpressionSet` also groups all conditions by core for each poll
 and returns `pollIterations`, `expressionBatchCalls`, `expressionCount`,

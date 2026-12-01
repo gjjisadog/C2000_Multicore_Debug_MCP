@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.29 - 2026-12-01
+
+- Batch up to 32 same-core raw-address reads in one persistent DSS request
+  through `c2000_evaluateMany`.
+- Return independent per-address results and avoid replaying register reads
+  when a DSS response is lost.
+
 ## 0.7.28 - 2026-12-01
 
 - Skip repeat program writes with `if-changed` when the same session

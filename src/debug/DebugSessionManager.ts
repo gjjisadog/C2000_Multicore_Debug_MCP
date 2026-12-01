@@ -2,7 +2,7 @@ import path from "node:path";
 import { debugControlRequestSchema, debugControlResultSchema, type DebugControlRequest } from "./DebugControlSchemas.js";
 import { randomUUID } from "node:crypto";
 import { access, readFile, stat } from "node:fs/promises";
-import type { AdapterSession, DebugAdapter } from "../adapters/types.js";
+import type { AdapterSession, DebugAdapter, MemoryReadResult } from "../adapters/types.js";
 import type {
   BatchItemResult,
   CoreConfig,
@@ -1831,31 +1831,42 @@ export class DebugSessionManager {
     const results = new Map<string, EvaluateResult>();
     const evaluatorExpressions: string[] = [];
     const readMemory = this.adapter.readMemory?.bind(this.adapter);
+    const readMemoryBatch = this.adapter.readMemoryBatch?.bind(this.adapter);
+    const memoryExpressions: Array<{ expression: string; request: RawMemoryExpression }> = [];
     for (const expression of uniqueExpressions) {
       const rawMemory = parseRawMemoryExpression(expression);
-      if (!rawMemory || !readMemory) {
+      if (rawMemory && readMemory) {
+        memoryExpressions.push({ expression, request: rawMemory });
+      } else {
         evaluatorExpressions.push(expression);
-        continue;
       }
+    }
+    const batchSize = readMemoryBatch ? 32 : 1;
+    for (let offset = 0; offset < memoryExpressions.length; offset += batchSize) {
+      const batch = memoryExpressions.slice(offset, offset + batchSize);
+      const { address, typeSize } = batch[0]!.request;
+      let readings: MemoryReadResult[];
       try {
-        const value = await readMemory(
-          session.adapterSession,
-          coreId,
-          "DATA",
-          rawMemory.address,
-          rawMemory.typeSize
-        );
-        results.set(expression, {
-          expression,
-          success: true,
-          value: String(normalizeRawMemoryValue(value, rawMemory.typeSize)),
-          type: rawMemory.typeName,
-          address: rawMemory.addressText
-        });
+        readings = batch.length > 1 && readMemoryBatch
+          ? await readMemoryBatch(session.adapterSession, coreId, "DATA",
+            batch.map(({ request }) => ({ address: request.address, typeSize: request.typeSize })), timeoutMs, options)
+          : [{ value: await readMemory!(session.adapterSession, coreId, "DATA", address, typeSize) }];
       } catch (error) {
-        const structured = toStructuredError(error);
-        results.set(expression, { expression, success: false, error: structured });
-        this.logger.warn("raw memory expression read failed", { sessionId, coreId, expression, error: structured });
+        const failure = toStructuredError(error);
+        // Some registers change on read, so a lost response cannot be replayed.
+        readings = batch.map(() => ({ error: failure }));
+      }
+      for (const [index, { expression, request }] of batch.entries()) {
+        const reading = readings[index] ?? { error: { code: "MemoryReadFailed", message: "Memory batch omitted this read" } };
+        if ("error" in reading) {
+          results.set(expression, { expression, success: false, error: reading.error });
+          this.logger.warn("raw memory expression read failed", { sessionId, coreId, expression, error: reading.error });
+          continue;
+        }
+        results.set(expression, {
+          expression, success: true, value: String(normalizeRawMemoryValue(reading.value, request.typeSize)),
+          type: request.typeName, address: request.addressText
+        });
       }
     }
 

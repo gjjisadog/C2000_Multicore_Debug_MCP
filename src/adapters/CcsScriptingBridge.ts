@@ -9,6 +9,7 @@ import { resolveCcsInstallPathSync } from "./ccsInstallPath.js";
 import type { CoreConfig, CoreId, ExpressionAssignmentValue, ResetType } from "../debug/types.js";
 import { DebugMcpError } from "../utils/errors.js";
 import { dssResetHelperSource } from "./DssResetSource.js";
+import type { MemoryReadRequest } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -28,6 +29,7 @@ export type CcsScriptingOperation =
   | "prepareFirmwareHandoff"
   | "writeMemory"
   | "readMemory"
+  | "readMemoryBatch"
   | "getState"
   | "readPc"
   | "evaluateExpression"
@@ -61,6 +63,7 @@ export interface CcsScriptingCommand {
   address?: string | number;
   value?: number;
   typeSize?: number;
+  reads?: MemoryReadRequest[];
   flashBanks?: number[];
   cpu1FlashBanks?: number[];
   timeoutMs?: number;
@@ -78,6 +81,7 @@ export interface CcsScriptingBridge {
   readonly supportsCcsView?: boolean;
   readonly supportsFirmwareHandoff?: boolean;
   readonly supportsPairedFlash?: boolean;
+  readonly supportsMemoryReadBatch?: boolean;
   createSession?(options: CcsBridgeCreateSessionOptions): Promise<void>;
   disposeSession?(adapterSessionId: string): Promise<void>;
   execute(command: CcsScriptingCommand): Promise<Record<string, unknown>>;

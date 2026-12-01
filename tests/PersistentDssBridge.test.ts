@@ -13,6 +13,9 @@ import {
   xdsRetryDelayMs
 } from "../src/adapters/PersistentDssBridge.js";
 import type { CcsBridgeCreateSessionOptions } from "../src/adapters/CcsScriptingBridge.js";
+import { CcsScriptingAdapter } from "../src/adapters/CcsScriptingAdapter.js";
+import { DebugSessionManager } from "../src/debug/DebugSessionManager.js";
+import { LoadedProgramRegistry } from "../src/debug/LoadedProgramRegistry.js";
 import { DebugMcpError } from "../src/utils/errors.js";
 
 const coreMap = [
@@ -38,6 +41,69 @@ describe("XDS launch retry policy", () => {
 });
 
 describe("PersistentDssBridge", () => {
+  test("batches same-core raw reads, preserves order and per-address failures, and never replays a lost response", async () => {
+    const source = persistentServerScriptSource("C:/ti/json2.js");
+    const readCalls: number[][] = [];
+    const handle = runInNewContext(
+      source.slice(source.indexOf("function getSessionForCommand("), source.indexOf("function startCoreThread("))
+        + "\nhandleCommand;",
+      {
+        sessionsByCoreId: { 2: {
+          target: { isConnected: () => false },
+          memory: { readData(page: number, address: number, bits: number) {
+            readCalls.push([page, address, bits]);
+            if (address === 0x1002) throw new Error("register unavailable");
+            return -1;
+          } },
+          expression: { evaluate: () => 42 }
+        } },
+        Memory: { Page: { DATA: 1 } }
+      }
+    );
+    const received = new Map<number, unknown[]>();
+    let dropResponse = false;
+    const { port } = await startJsonLineServer(command => ({
+      ...handle(command), requestId: dropResponse && command.name === "readDataBatch" ? -1 : command.requestId
+    }), received);
+    const bridge = new PersistentDssBridge({ launcher: { async launch() {
+      return { host: "127.0.0.1", authToken: TEST_AUTH_TOKEN, portsByCoreId: new Map([[2, port]]), dispose: async () => {} };
+    } } });
+    const manager = new DebugSessionManager(new CcsScriptingAdapter({}, bridge), new LoadedProgramRegistry());
+    const { sessionId } = await manager.createDebugSession({ ccxmlPath: "board.ccxml", coreMap: [coreMap[1]!] });
+    received.set(port, []);
+    const first = "*(uint32_t *)0x1000";
+    const failed = "*(uint16_t *)0x1002";
+    const last = "*(uint8_t *)0x1003";
+    try {
+      await expect(manager.evaluateMany(sessionId, 2, [first, "counter", failed, first, last])).resolves.toEqual([
+        { expression: first, success: true, value: "4294967295", type: "uint32_t", address: "0x1000" },
+        { expression: "counter", success: true, value: "42" },
+        { expression: failed, success: false, error: expect.objectContaining({
+          code: "DssCommandFailed", message: "Error: register unavailable"
+        }) },
+        { expression: last, success: true, value: "255", type: "uint8_t", address: "0x1003" }
+      ]);
+      expect(readCalls).toEqual([[1, 0x1000, 32], [1, 0x1002, 16], [1, 0x1003, 8]]);
+      expect(received.get(port)).toEqual([
+        expect.objectContaining({ name: "readDataBatch", coreId: 2, coreName: "C28xx_CPU2", page: "DATA", reads: [
+          { address: 0x1000, typeSize: 32 }, { address: 0x1002, typeSize: 16 }, { address: 0x1003, typeSize: 8 }
+        ] }),
+        expect.objectContaining({ name: "evaluateMany", coreId: 2, expressions: ["counter"] })
+      ]);
+
+      dropResponse = true;
+      const timedOut = await manager.evaluateManyWithTimeout(sessionId, 2, [first, last], 100, { diagnostics: "errors-only" });
+      expect(timedOut).toEqual([first, last].map(expression => expect.objectContaining({
+        expression, success: false, error: expect.objectContaining({ code: "DssCommandTimeout" })
+      })));
+      expect(received.get(port)).toHaveLength(3);
+      expect(received.get(port)?.[2]).toMatchObject({ name: "readDataBatch", timeoutMs: 100, diagnostics: "errors-only" });
+      expect(readCalls.slice(3)).toEqual([[1, 0x1000, 32], [1, 0x1003, 8]]);
+    } finally {
+      await manager.closeDebugSession(sessionId);
+    }
+  });
+
   test("sends debug control through the requested persistent core channel", async () => {
     const received = new Map<number, unknown[]>();
     const cpu2 = await startJsonLineServer(command => ({ status: "OK", value: {

@@ -10,6 +10,7 @@ import type {
   ResetEvidence,
   TargetRunState
 } from "../debug/types.js";
+import type { StructuredError } from "../utils/errors.js";
 
 export interface AdapterSession {
   adapterSessionId: string;
@@ -28,6 +29,13 @@ export type CcsViewResult = { alreadyOpen: boolean } & (
   | { backend: "theia"; attached: true }
   | { backend: "eclipse"; attached: null }
 );
+
+export interface MemoryReadRequest {
+  address: number;
+  typeSize: number;
+}
+
+export type MemoryReadResult = { value: number } | { error: StructuredError };
 
 export interface DebugAdapter {
   readonly name: string;
@@ -76,6 +84,10 @@ export interface DebugAdapter {
     cpu1Banks: number[], cpu2Banks: number[]): Promise<{ flashLoadEvidence?: Record<string, unknown> } | void>;
   writeMemory(session: AdapterSession, coreId: CoreId, page: string, address: number, value: number, typeSize: number): Promise<void>;
   readMemory?(session: AdapterSession, coreId: CoreId, page: string, address: number, typeSize: number): Promise<number>;
+  readMemoryBatch?(
+    session: AdapterSession, coreId: CoreId, page: string, reads: MemoryReadRequest[],
+    timeoutMs?: number, options?: { diagnostics?: "full" | "errors-only" }
+  ): Promise<MemoryReadResult[]>;
   /** Read connection/run state only; use readPc for an explicit PC read. */
   getState(session: AdapterSession, coreId: CoreId): Promise<TargetRunState>;
   readPc(session: AdapterSession, coreId: CoreId): Promise<string>;

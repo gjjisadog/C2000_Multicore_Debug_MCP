@@ -37,6 +37,29 @@ export class CcsScriptingAdapter implements DebugAdapter {
 
   get supportsPairedFlash(): boolean { return this.bridge.supportsPairedFlash === true; }
 
+  get readMemoryBatch(): DebugAdapter["readMemoryBatch"] {
+    if (!this.bridge.supportsMemoryReadBatch) return undefined;
+    return async (session, coreId, page, reads, timeoutMs, options) => {
+      const response = await this.execute(session, coreId, {
+        operation: "readMemoryBatch", page, reads, diagnostics: options?.diagnostics
+      }, timeoutMs);
+      const results = response.results;
+      if (!Array.isArray(results) || results.length !== reads.length) {
+        throw new DebugMcpError("MemoryReadFailed", "DSS returned an incomplete memory batch", { coreId, page });
+      }
+      return reads.map(({ address, typeSize }, index) => {
+        const result = results[index];
+        if (typeof result?.value === "number" && Number.isFinite(result.value)) return { value: result.value };
+        const message = typeof result?.error === "string" ? result.error : undefined;
+        return { error: {
+          code: message === undefined ? "MemoryReadFailed" : "DssCommandFailed",
+          message: message ?? "DSS did not return a numeric memory value",
+          details: { coreId, page, address, typeSize }
+        } };
+      });
+    };
+  }
+
   constructor(
     private readonly options: CcsScriptingAdapterOptions = {},
     private readonly bridge: CcsScriptingBridge = new PersistentDssBridge({
@@ -411,7 +434,7 @@ export class CcsScriptingAdapter implements DebugAdapter {
   private async execute(
     session: AdapterSession,
     coreId: CoreId,
-    command: Pick<CcsScriptingCommand, "operation" | "debugRequest" | "targetCoreId" | "resetType" | "programUri" | "binaryLoadAddress" | "limitFlashErase" | "expression" | "expressions" | "diagnostics" | "valueExpression" | "page" | "address" | "value" | "typeSize" | "flashBanks" | "cpu1FlashBanks">,
+    command: Pick<CcsScriptingCommand, "operation" | "debugRequest" | "targetCoreId" | "resetType" | "programUri" | "binaryLoadAddress" | "limitFlashErase" | "expression" | "expressions" | "diagnostics" | "valueExpression" | "page" | "address" | "value" | "typeSize" | "reads" | "flashBanks" | "cpu1FlashBanks">,
     timeoutOverrideMs?: number
   ): Promise<Record<string, unknown>> {
     const core = this.requireCore(session, coreId);

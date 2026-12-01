@@ -65,6 +65,7 @@ export class PersistentDssBridge implements CcsScriptingBridge {
   readonly supportsFirmwareHandoff = true;
   readonly supportsDebugControl = true;
   readonly supportsPairedFlash = true;
+  readonly supportsMemoryReadBatch = true;
   private readonly launcher: DssServerLauncher;
   private readonly sessions = new Map<string, PersistentBridgeSession>();
 
@@ -511,6 +512,8 @@ function toDssCommand(command: CcsScriptingCommand): Record<string, unknown> {
       return { ...base, name: "writeData", page: command.page, address: command.address, value: command.value, typeSize: command.typeSize };
     case "readMemory":
       return { ...base, name: "readData", page: command.page, address: command.address, typeSize: command.typeSize };
+    case "readMemoryBatch":
+      return { ...base, name: "readDataBatch", page: command.page, reads: command.reads, diagnostics: command.diagnostics };
     case "readPc":
       return { ...base, name: "evaluateExpression", expression: "PC" };
     case "getState":
@@ -1489,6 +1492,18 @@ function handleCommand(command) {
   } else if (command.name === "readData") {
     var readValue = session.memory.readData(resolveMemoryPage(command.page), command.address, command.typeSize);
     return { status: "OK", value: withCoreIdentity(command, { page: command.page, address: command.address, value: Number(readValue), typeSize: command.typeSize }) };
+  } else if (command.name === "readDataBatch") {
+    var page = resolveMemoryPage(command.page);
+    var readings = [];
+    for (var readIndex = 0; readIndex < command.reads.length; readIndex++) {
+      var read = command.reads[readIndex];
+      try {
+        readings.push({ value: Number(session.memory.readData(page, read.address, read.typeSize)) });
+      } catch (readError) {
+        readings.push({ error: String(readError).slice(0, 2048) });
+      }
+    }
+    return { status: "OK", value: withCoreIdentity(command, { results: readings }) };
   } else if (command.name === "evaluateExpression") {
     var value = session.expression.evaluate(command.expression);
     return { status: "OK", value: withCoreIdentity(command, { expression: command.expression, success: true, value: String(value) }) };
