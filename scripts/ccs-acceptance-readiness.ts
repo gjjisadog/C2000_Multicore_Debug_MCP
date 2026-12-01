@@ -1,42 +1,19 @@
 import assert from "node:assert/strict";
-import os from "node:os";
-import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { assertAcceptanceEvidence } from "../src/debug/boundary.js";
-import { resolveTiEnvironment } from "../src/config/tiPaths.js";
+import { acceptanceMcpEnvironment, acceptanceReadinessArguments } from "./ccs-acceptance-environment.js";
 import { requireHardwareOptIn, requireSupportedHardwareRuntime } from "./hardware-opt-in.js";
 
 requireHardwareOptIn({ operation: "acceptance:ready" });
 requireSupportedHardwareRuntime("acceptance:ready");
-const environment = await resolveTiEnvironment({
-  ccsInstallPath: process.env.C2000_MCP_CCS_INSTALL_PATH,
-  c2000WarePath: process.env.C2000_MCP_C2000WARE_PATH,
-  ccxmlPath: process.env.C2000_MCP_CCXML_PATH
-});
-const ccsInstallPath = environment.ccs.path ?? "";
-const c2000WarePath = environment.c2000Ware.path ?? "";
-const ccxmlPath = environment.ccxml.path ?? "";
-const boardId = process.env.C2000_BOARD_ID;
-const allowExistingDebugProcesses = process.env.C2000_ALLOW_EXISTING_DEBUG_PROCESSES === "1";
 
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: ["dist/src/index.js"],
   cwd: process.cwd(),
   stderr: "pipe",
-  env: {
-    ...getDefaultEnvironment(),
-    C2000_MCP_ADAPTER: "ccs",
-    C2000_MCP_CCS_INSTALL_PATH: ccsInstallPath,
-    C2000_MCP_C2000WARE_PATH: c2000WarePath,
-    C2000_MCP_CCXML_PATH: ccxmlPath,
-    C2000_MCP_LOG_LEVEL: process.env.C2000_MCP_LOG_LEVEL ?? "error",
-    C2000_MCP_TOOL_PROFILE: "full",
-    C2000_MCP_TOOL_SURFACE: "compatibility",
-    ...(process.env.C2000_MCP_CONFIG ? { C2000_MCP_CONFIG: process.env.C2000_MCP_CONFIG } : {}),
-    C2000_MCP_ALLOWED_READ_ROOTS: [ccsInstallPath, ccxmlPath ? path.dirname(ccxmlPath) : "", os.homedir()].filter(Boolean).join(path.delimiter)
-  }
+  env: acceptanceMcpEnvironment()
 });
 const stderrChunks: Buffer[] = [];
 transport.stderr?.on("data", chunk => stderrChunks.push(Buffer.from(chunk)));
@@ -119,15 +96,7 @@ try {
 
   readiness = structured(await client.callTool({
     name: "c2000_getAcceptanceReadiness",
-    arguments: {
-      boardId,
-      ccsInstallPath,
-      ccxmlPath: process.env.C2000_MCP_CCXML_PATH,
-      cpu1Program: process.env.C2000_CPU1_OUT,
-      cpu2Program: process.env.C2000_CPU2_OUT,
-      searchRoots: programSearchRoots(),
-      allowExistingDebugProcesses
-    }
+    arguments: acceptanceReadinessArguments()
   }));
   assert.equal(readiness.success, true);
   const debugBoundary = readiness.debugBoundary;
@@ -310,14 +279,6 @@ function assertCoreIdentityFields(contracts: Record<string, any>, toolName: stri
   const contract = tools.find(tool => tool.name === toolName);
   assert(contract, `Missing required MCP tool contract: ${toolName}`);
   assert.deepEqual(contract.coreIdentityFields, expectedCoreIdentityFields, `${toolName} coreIdentityFields`);
-}
-
-function programSearchRoots(): string[] {
-  const configured = process.env.C2000_PROGRAM_SEARCH_ROOTS;
-  if (configured) {
-    return configured.split(path.delimiter).filter(Boolean);
-  }
-  return [path.join(os.homedir(), "workspace_ccstheia")];
 }
 
 function formatError(error: unknown): string {

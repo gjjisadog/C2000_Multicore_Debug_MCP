@@ -2751,7 +2751,7 @@ describe("tool handlers", () => {
 
     const boardA = { boardId: "board-a", probeSerial: "CL650001", ccxmlPath, status: "READY", currentWorkerInstanceId: "worker-a" };
     const withReadyBoard = createToolHandlers(manager, { ...sharedDeps, listBoards: () => ({ boards: [boardA] }) });
-    const ready = await withReadyBoard.getAcceptanceReadiness({ ccxmlPath, searchRoots: [tempDir] });
+    const ready = await withReadyBoard.getAcceptanceReadiness({ searchRoots: [tempDir] });
     expect(ready).toEqual(expect.objectContaining({
       readyForHardwareAcceptance: true,
       blockers: [],
@@ -2765,6 +2765,7 @@ describe("tool handlers", () => {
         })
       })
     }));
+    expect(ready.nextCommand).not.toContain("C2000_MCP_CCXML_PATH=");
 
     const boardB = { boardId: "board-b", device: "F28374S", probeSerial: "CL650002", ccxmlPath: otherCcxmlPath,
       status: "READY", currentWorkerInstanceId: "worker-b" };

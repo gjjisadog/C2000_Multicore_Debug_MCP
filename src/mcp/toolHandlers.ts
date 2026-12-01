@@ -3,14 +3,13 @@ import { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSche
 import { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "./toolSchemas.js";
 import type { z } from "zod";
 import { readFile, stat } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { DebugSessionManager } from "../debug/DebugSessionManager.js";
 import { defaultF28P65xCoreMap, type CoreConfig, type ResetType } from "../debug/types.js";
 import { createApplicationEntryPlan, waitForApplicationEntry } from "../debug/applicationEntry.js";
 import { assertRunPauseAcceptanceSummary } from "../debug/runPauseAcceptance.js";
 import { buildAcceptanceEvidencePlan, buildUiIndependenceEvidence, getDebugBoundary } from "../debug/boundary.js";
-import { discoverAcceptancePrograms as discoverAcceptanceProgramsDefault, validateProgramPair } from "../hardware/programDiscovery.js";
+import { discoverAcceptancePrograms as discoverAcceptanceProgramsDefault, resolveProgramSearchRoots, validateProgramPair } from "../hardware/programDiscovery.js";
 import { analyzeRamOwnership as analyzeRamOwnershipDefault, type MapOwnershipInput } from "../hardware/mapOwnership.js";
 import { formatDebugProcessOwners, getConnectedProbeSerials, hasBlockingDebugProcesses, runHardwarePreflight } from "../hardware/preflight.js";
 import { assertCcxmlProbeBinding } from "../hardware/ccxmlBinding.js";
@@ -283,6 +282,7 @@ export interface ToolHandlerDeps {
   resolveTiEnvironment?: typeof resolveTiEnvironmentDefault;
   tiEnvironment?: ResolveTiEnvironmentOptions;
   programSearchRoots?: string[];
+  workspacePath?: string;
   target?: { name: string; coreMap: CoreConfig[] };
   filesystem?: FilesystemPolicy;
   sysconfig?: SysConfigServiceOptions["config"];
@@ -392,7 +392,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
   const getServerHealth = deps.getServerHealth ?? (() => ({ status: "ready" }));
   const daemonRoutingConfigured = Boolean(deps.getDaemonHealth && deps.listBoards);
   const resolveTiEnvironment = deps.resolveTiEnvironment ?? resolveTiEnvironmentDefault;
-  const configuredProgramSearchRoots = deps.programSearchRoots;
+  const programSearchRoots = () => resolveProgramSearchRoots(deps.programSearchRoots, deps.workspacePath);
   const workflows = new DebugWorkflowService(manager, analyzeRamOwnership, deps.filesystem);
   const sysconfig = new SysConfigService({
     filesystem: deps.filesystem ?? { allowedReadRoots: [process.cwd()], allowedWriteRoots: [] },
@@ -866,7 +866,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
         return ok(await discoverAcceptancePrograms({
           cpu1Program: input.cpu1Program ?? process.env.C2000_CPU1_OUT,
           cpu2Program: input.cpu2Program ?? process.env.C2000_CPU2_OUT,
-          searchRoots: input.searchRoots ?? programSearchRoots(configuredProgramSearchRoots),
+          searchRoots: input.searchRoots ?? programSearchRoots(),
           maxDepth: input.maxDepth,
           expectedDevice,
           singleCore
@@ -898,7 +898,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
         const programDiscovery = await discoverAcceptancePrograms({
           cpu1Program: input.cpu1Program ?? process.env.C2000_CPU1_OUT,
           cpu2Program: input.cpu2Program ?? process.env.C2000_CPU2_OUT,
-          searchRoots: input.searchRoots ?? programSearchRoots(configuredProgramSearchRoots),
+          searchRoots: input.searchRoots ?? programSearchRoots(),
           maxDepth: input.maxDepth,
           expectedDevice: readinessDevice,
           singleCore: readinessSingleCore
@@ -1068,7 +1068,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
           nextCommand: readinessSingleCore || programDiscovery.selectionIssue || !hasLaunchRoute ? undefined : hardwareAcceptanceCommand({
             boardId: board?.boardId,
             ccsInstallPath: input.ccsInstallPath,
-            ccxmlPath,
+            ccxmlPath: board ? undefined : ccxmlPath,
             cpu1Program,
             cpu2Program,
             allowExistingDebugProcesses
@@ -1946,7 +1946,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
           ? await discoverAcceptancePrograms({
             cpu1Program: cpu1ProgramUri ? manager.normalizeArtifactUri(cpu1ProgramUri) : parsed.programDiscovery.cpu1Program ?? process.env.C2000_CPU1_OUT,
             cpu2Program: cpu2ProgramUri ? manager.normalizeArtifactUri(cpu2ProgramUri) : parsed.programDiscovery.cpu2Program ?? process.env.C2000_CPU2_OUT,
-            searchRoots: parsed.programDiscovery.searchRoots ?? programSearchRoots(configuredProgramSearchRoots),
+            searchRoots: parsed.programDiscovery.searchRoots ?? programSearchRoots(),
             maxDepth: parsed.programDiscovery.maxDepth
           })
           : undefined;
@@ -2750,17 +2750,6 @@ function findXmlElementAttributes(
     if (predicate(attributes)) return attributes;
   }
   return undefined;
-}
-
-function programSearchRoots(configuredRoots: string[] | undefined): string[] {
-  const configured = process.env.C2000_PROGRAM_SEARCH_ROOTS;
-  if (configured) {
-    return configured.split(path.delimiter).filter(Boolean);
-  }
-  if (configuredRoots && configuredRoots.length > 0) {
-    return configuredRoots;
-  }
-  return [path.join(os.homedir(), "workspace_ccstheia")];
 }
 
 async function hostFileCheck(filePath: string | undefined, missingReason: string): Promise<ToolResult> {

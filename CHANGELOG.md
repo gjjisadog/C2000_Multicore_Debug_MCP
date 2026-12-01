@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.30 - 2026-12-01
+
+- Discover firmware images from configured search roots, the CCS workspace,
+  or the working directory instead of assuming a fixed workspace path.
+- Run MCP hardware acceptance against the registered board's target
+  configuration after readiness passes, without requiring a global `.ccxml`.
+- Batch CPU2 fault diagnostic memory reads while retaining per-address
+  results for the stack and fault registers.
+
 ## 0.7.29 - 2026-12-01
 
 - Batch up to 32 same-core raw-address reads in one persistent DSS request

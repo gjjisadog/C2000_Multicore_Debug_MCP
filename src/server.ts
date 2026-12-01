@@ -292,6 +292,7 @@ function buildRuntime(
       effectiveAdapterType: adapterResolution.mode,
       filesystem,
       programSearchRoots: toolHandlerDeps.programSearchRoots ?? config.programSearchRoots,
+      workspacePath,
       target: config.target
     },
     toolProfile,

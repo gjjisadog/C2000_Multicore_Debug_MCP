@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { c2000McpConfigSchema, type C2000McpConfig } from "./config.schema.js";
 import { defaultF28P65xCoreMap } from "../debug/types.js";
+import { programSearchRootsFromEnvironment } from "../hardware/programDiscovery.js";
 import { resolveTiEnvironment as resolveTiEnvironmentDefault, type ResolveTiEnvironmentOptions, type TiEnvironmentResolution } from "./tiPaths.js";
 
 interface ConfigLoaderDeps {
@@ -79,7 +80,8 @@ function applyEnvOverrides(config: Record<string, unknown>): Record<string, unkn
   if (process.env.C2000_MCP_TOOL_SURFACE) config.toolSurfaceProfile = process.env.C2000_MCP_TOOL_SURFACE;
   if (process.env.C2000_MCP_ALLOWED_READ_ROOTS) filesystem.allowedReadRoots = process.env.C2000_MCP_ALLOWED_READ_ROOTS.split(path.delimiter).filter(Boolean);
   if (process.env.C2000_MCP_ALLOWED_WRITE_ROOTS) filesystem.allowedWriteRoots = process.env.C2000_MCP_ALLOWED_WRITE_ROOTS.split(path.delimiter).filter(Boolean);
-  if (process.env.C2000_PROGRAM_SEARCH_ROOTS) config.programSearchRoots = process.env.C2000_PROGRAM_SEARCH_ROOTS.split(path.delimiter).filter(Boolean);
+  const programSearchRoots = programSearchRootsFromEnvironment();
+  if (programSearchRoots) config.programSearchRoots = programSearchRoots;
   if (process.env.C2000_MCP_PROBE_QUEUE_DIR) debugProbe.queueDir = process.env.C2000_MCP_PROBE_QUEUE_DIR;
   if (process.env.C2000_MCP_PROBE_QUEUE_TIMEOUT_MS) debugProbe.queueTimeoutMs = Number.parseInt(process.env.C2000_MCP_PROBE_QUEUE_TIMEOUT_MS, 10);
   if (process.env.C2000_MCP_PROBE_STARTUP_PREPARATION_MS) debugProbe.startupPreparationMs = Number.parseInt(process.env.C2000_MCP_PROBE_STARTUP_PREPARATION_MS, 10);

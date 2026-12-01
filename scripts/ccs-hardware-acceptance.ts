@@ -1,40 +1,36 @@
 import { loadProgramsSchema } from "../src/mcp/toolSchemas.js";
 import { stat } from "node:fs/promises";
 import assert from "node:assert/strict";
-import os from "node:os";
-import path from "node:path";
 import { CcsScriptingAdapter } from "../src/adapters/CcsScriptingAdapter.js";
 import { DebugSessionManager } from "../src/debug/DebugSessionManager.js";
 import { LoadedProgramRegistry } from "../src/debug/LoadedProgramRegistry.js";
 import { assertAcceptanceEvidence, assertUiIndependenceEvidence, buildUiIndependenceEvidence } from "../src/debug/boundary.js";
 import { assertRunPauseAcceptanceSummary as assertAcceptanceSummary } from "../src/debug/runPauseAcceptance.js";
-import { discoverAcceptancePrograms } from "../src/hardware/programDiscovery.js";
+import { discoverAcceptancePrograms, resolveProgramSearchRoots } from "../src/hardware/programDiscovery.js";
 import { hasBlockingDebugProcesses, formatDebugProcessOwners, runHardwarePreflight } from "../src/hardware/preflight.js";
 import { createToolHandlers } from "../src/mcp/toolHandlers.js";
 import { getToolContracts } from "../src/mcp/tools.js";
-import { resolveTiEnvironment } from "../src/config/tiPaths.js";
+import { loadConfig } from "../src/config/config.loader.js";
+import { normalizeWorkspacePath } from "../src/utils/pathUtils.js";
 import { requireHardwareOptIn, requireSupportedHardwareRuntime } from "./hardware-opt-in.js";
 
 requireHardwareOptIn({ operation: "acceptance:ccs" });
 requireSupportedHardwareRuntime("acceptance:ccs");
-const environment = await resolveTiEnvironment({
-  ccsInstallPath: process.env.C2000_MCP_CCS_INSTALL_PATH,
-  c2000WarePath: process.env.C2000_MCP_C2000WARE_PATH,
-  ccxmlPath: process.env.C2000_MCP_CCXML_PATH
-});
-const ccsInstallPath = environment.ccs.path;
-const ccxmlPath = environment.ccxml.path ?? "";
+const config = await loadConfig();
+const { installPath: ccsInstallPath, ccxmlPath, dssTimeoutMs = 300000 } = config.ccs;
+assert(ccxmlPath, "Direct CCS acceptance requires ccs.ccxmlPath or C2000_MCP_CCXML_PATH");
+const workspacePath = normalizeWorkspacePath(config.ccs.workspacePath);
+const searchRoots = resolveProgramSearchRoots(config.programSearchRoots, workspacePath);
 const programDiscovery = await discoverAcceptancePrograms({
   cpu1Program: process.env.C2000_CPU1_OUT,
   cpu2Program: process.env.C2000_CPU2_OUT,
-  searchRoots: programSearchRoots()
+  searchRoots
 });
 const cpu1Program = requiredProgram("C2000_CPU1_OUT", programDiscovery.cpu1);
 const cpu2Program = requiredProgram("C2000_CPU2_OUT", programDiscovery.cpu2);
 const runIsolation = process.env.C2000_RUN_ISOLATION === "1";
 const runLaunch = process.env.C2000_RUN_LAUNCH === "1";
 const allowExistingDebugProcesses = process.env.C2000_ALLOW_EXISTING_DEBUG_PROCESSES === "1";
-const dssTimeoutMs = Number.parseInt(process.env.C2000_MCP_DSS_TIMEOUT_MS ?? "300000", 10);
 
 const coreMap = [
   { coreId: 0, coreName: "C28xx_CPU1", corePattern: "C28xx_CPU1" },
@@ -51,8 +47,8 @@ if (!allowExistingDebugProcesses && hasBlockingDebugProcesses({ debugProcesses, 
   throw new Error(`Existing debug-related process(es) may own the XDS probe: ${formatDebugProcessOwners({ debugProcesses, debugProcessDetails })}. Close CCS debug sessions or set C2000_ALLOW_EXISTING_DEBUG_PROCESSES=1 to override: ${JSON.stringify(preflight, null, 2)}`);
 }
 
-const adapter = new CcsScriptingAdapter({ ccsInstallPath, dssTimeoutMs });
-const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry());
+const adapter = new CcsScriptingAdapter({ ccsInstallPath, workspacePath, dssTimeoutMs });
+const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry(), undefined, { defaultWorkspacePath: workspacePath });
 const tools = createToolHandlers(manager, { getToolContracts });
 assert.equal(typeof tools.injectFaults, "function", "c2000_injectFaults handler must be available for fault-injection acceptance");
 const contracts = await tools.getToolContracts({});
@@ -140,7 +136,7 @@ try {
         enabled: true,
         cpu1Program,
         cpu2Program,
-        searchRoots: programSearchRoots()
+        searchRoots
       },
       cores: [
         { coreId: 0, coreName: "C28xx_CPU1", corePattern: "C28xx_CPU1", connect: true, load: true, haltAtEntry: true },
@@ -196,14 +192,6 @@ function requiredProgram(envName: string, entry: { selected?: string; candidates
     throw new Error(`${envName} is required or discoverable. Searched candidates: ${JSON.stringify(entry.candidates)}`);
   }
   return entry.selected;
-}
-
-function programSearchRoots(): string[] {
-  const configured = process.env.C2000_PROGRAM_SEARCH_ROOTS;
-  if (configured) {
-    return configured.split(path.delimiter).filter(Boolean);
-  }
-  return [path.join(os.homedir(), "workspace_ccstheia")];
 }
 
 async function assertFile(filePath: string) {

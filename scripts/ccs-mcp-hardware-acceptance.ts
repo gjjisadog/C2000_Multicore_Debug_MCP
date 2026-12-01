@@ -1,54 +1,23 @@
 import assert from "node:assert/strict";
-import { stat } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { assertAcceptanceEvidence, assertUiIndependenceEvidence, buildUiIndependenceEvidence } from "../src/debug/boundary.js";
 import { assertRunPauseAcceptanceSummary as assertAcceptanceSummary } from "../src/debug/runPauseAcceptance.js";
-import { hasBlockingDebugProcesses, formatDebugProcessOwners } from "../src/hardware/preflight.js";
-import { resolveTiEnvironment } from "../src/config/tiPaths.js";
+import { acceptanceMcpEnvironment, acceptanceReadinessArguments } from "./ccs-acceptance-environment.js";
 import { requireHardwareOptIn, requireSupportedHardwareRuntime } from "./hardware-opt-in.js";
 
 requireHardwareOptIn({ operation: "acceptance:ccs:mcp" });
 requireSupportedHardwareRuntime("acceptance:ccs:mcp");
-const environment = await resolveTiEnvironment({
-  ccsInstallPath: process.env.C2000_MCP_CCS_INSTALL_PATH,
-  c2000WarePath: process.env.C2000_MCP_C2000WARE_PATH,
-  ccxmlPath: process.env.C2000_MCP_CCXML_PATH
-});
-const ccsInstallPath = environment.ccs.path ?? "";
-const ccxmlPath = environment.ccxml.path ?? "";
-const boardId = process.env.C2000_BOARD_ID;
 const runIsolation = process.env.C2000_RUN_ISOLATION === "1";
 const runLaunch = process.env.C2000_RUN_LAUNCH === "1";
-const allowExistingDebugProcesses = process.env.C2000_ALLOW_EXISTING_DEBUG_PROCESSES === "1";
-const dssTimeoutMs = process.env.C2000_MCP_DSS_TIMEOUT_MS ?? "300000";
 const mcpRequestTimeoutMs = Number.parseInt(process.env.C2000_MCP_REQUEST_TIMEOUT_MS ?? "600000", 10);
-let programDiscovery: Record<string, any> = {};
-let cpu1Program = "";
-let cpu2Program = "";
-
-await assertFile(ccxmlPath);
 
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: ["dist/src/index.js"],
   cwd: process.cwd(),
   stderr: "pipe",
-  env: {
-    ...getDefaultEnvironment(),
-    C2000_MCP_ADAPTER: "ccs",
-    C2000_MCP_CCS_INSTALL_PATH: ccsInstallPath,
-    C2000_MCP_C2000WARE_PATH: environment.c2000Ware.path ?? "",
-    C2000_MCP_CCXML_PATH: ccxmlPath,
-    C2000_MCP_DSS_TIMEOUT_MS: dssTimeoutMs,
-    C2000_MCP_LOG_LEVEL: process.env.C2000_MCP_LOG_LEVEL ?? "error",
-    C2000_MCP_TOOL_PROFILE: "full",
-    C2000_MCP_TOOL_SURFACE: "compatibility",
-    ...(process.env.C2000_MCP_CONFIG ? { C2000_MCP_CONFIG: process.env.C2000_MCP_CONFIG } : {}),
-    ...(process.env.C2000_MCP_LOG_FILE ? { C2000_MCP_LOG_FILE: process.env.C2000_MCP_LOG_FILE } : {})
-  }
+  env: acceptanceMcpEnvironment()
 });
 const stderrChunks: Buffer[] = [];
 transport.stderr?.on("data", chunk => stderrChunks.push(Buffer.from(chunk)));
@@ -68,19 +37,18 @@ try {
   assertSuccess("c2000_getToolContracts", contracts);
   assertToolContracts(contracts);
 
-  programDiscovery = structured(await callTool({
-    name: "c2000_discoverAcceptancePrograms",
-    arguments: {
-      cpu1Program: process.env.C2000_CPU1_OUT,
-      cpu2Program: process.env.C2000_CPU2_OUT,
-      searchRoots: programSearchRoots()
-    }
+  const readinessArguments = acceptanceReadinessArguments();
+  const readiness = structured(await callTool({
+    name: "c2000_getAcceptanceReadiness",
+    arguments: readinessArguments
   }));
-  assertSuccess("c2000_discoverAcceptancePrograms", programDiscovery);
-  cpu1Program = requiredProgram("C2000_CPU1_OUT", programDiscovery.cpu1);
-  cpu2Program = requiredProgram("C2000_CPU2_OUT", programDiscovery.cpu2);
-  await assertFile(cpu1Program);
-  await assertFile(cpu2Program);
+  assertSuccess("c2000_getAcceptanceReadiness", readiness);
+  assert(readiness.readyForHardwareAcceptance === true, `Hardware acceptance is blocked: ${JSON.stringify(readiness.blockers)}`);
+  const boardId = readiness.nextLaunchArguments?.boardId;
+  assert(typeof boardId === "string" && boardId.length > 0, "Readiness must select a registered board");
+  const { programDiscovery, preflight } = readiness;
+  const cpu1Program = requiredProgram("C2000_CPU1_OUT", programDiscovery.cpu1);
+  const cpu2Program = requiredProgram("C2000_CPU2_OUT", programDiscovery.cpu2);
 
   const debugBoundary = structured(await callTool({
     name: "c2000_getDebugBoundary",
@@ -98,23 +66,11 @@ try {
   assertAcceptanceEvidence(acceptanceEvidence);
   assertExplicitAcceptanceEvidenceIds(acceptanceEvidence);
 
-  const preflight = structured(await callTool({
-    name: "c2000_getHardwarePreflight",
-    arguments: { ccsInstallPath }
-  }));
-  assertSuccess("c2000_getHardwarePreflight", preflight);
-  const debugProcesses = Array.isArray(preflight.debugProcesses) ? preflight.debugProcesses : [];
-  const debugProcessDetails = Array.isArray(preflight.debugProcessDetails) ? preflight.debugProcessDetails : [];
-  if (!allowExistingDebugProcesses && hasBlockingDebugProcesses({ debugProcesses, debugProcessDetails })) {
-    throw new Error(`Existing debug-related process(es) may own the XDS probe: ${formatDebugProcessOwners({ debugProcesses, debugProcessDetails } as any)}. Close CCS debug sessions or set C2000_ALLOW_EXISTING_DEBUG_PROCESSES=1 to override: ${JSON.stringify(preflight, null, 2)}`);
-  }
-
   const created = structured(await callTool({
     name: "c2000_createDebugSession",
     arguments: {
       sessionName: "f28p65x-mcp-hardware-acceptance",
       boardId,
-      ccxmlPath,
       coreMap: [
         { coreId: 0, coreName: "C28xx_CPU1", corePattern: "C28xx_CPU1" },
         { coreId: 2, coreName: "C28xx_CPU2", corePattern: "C28xx_CPU2" }
@@ -199,12 +155,11 @@ try {
       arguments: {
         sessionName: "f28p65x-mcp-hardware-launch-acceptance",
         boardId,
-        ccxmlPath,
         programDiscovery: {
           enabled: true,
           cpu1Program,
           cpu2Program,
-          searchRoots: programSearchRoots()
+          searchRoots: readinessArguments.searchRoots
         },
         cores: [
           { coreId: 0, coreName: "C28xx_CPU1", corePattern: "C28xx_CPU1", connect: true, load: true, haltAtEntry: true },
@@ -266,21 +221,6 @@ function requiredProgram(envName: string, entry: { selected?: string; candidates
     throw new Error(`${envName} is required or discoverable. Searched candidates: ${JSON.stringify(entry.candidates)}`);
   }
   return entry.selected;
-}
-
-function programSearchRoots(): string[] {
-  const configured = process.env.C2000_PROGRAM_SEARCH_ROOTS;
-  if (configured) {
-    return configured.split(path.delimiter).filter(Boolean);
-  }
-  return [path.join(os.homedir(), "workspace_ccstheia")];
-}
-
-async function assertFile(filePath: string) {
-  const info = await stat(filePath);
-  if (!info.isFile()) {
-    throw new Error(`${filePath} is not a file`);
-  }
 }
 
 function structured(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, any> {
@@ -412,7 +352,7 @@ function assertSessionTopology(topology: Record<string, any>) {
 function assertToolContracts(contracts: Record<string, any>) {
   assertToolContract(contracts, "c2000_getDebugBoundary", "host", "host-read", []);
   assertToolContract(contracts, "c2000_getAcceptanceEvidence", "host", "host-read", []);
-  assertToolContract(contracts, "c2000_discoverAcceptancePrograms", "host", "host-read", []);
+  assertToolContract(contracts, "c2000_getAcceptanceReadiness", "host", "host-read", []);
   assertToolContract(contracts, "c2000_connectTarget", "core", "connectivity-control", ["sessionId", "coreId"], ["coreId", "coreName"]);
   assertToolContract(contracts, "c2000_disconnectTarget", "core", "connectivity-control", ["sessionId", "coreId"], ["coreId", "coreName"]);
   assertToolContract(contracts, "c2000_runCore", "core", "execution-control", ["sessionId", "coreId"], ["coreId", "coreName"]);

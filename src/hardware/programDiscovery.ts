@@ -1,5 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { normalizeWorkspacePath } from "../utils/pathUtils.js";
 
 export type ProgramDiscoverySource = "env" | "discovered" | "missing";
 export type ProgramConfiguration = "RAM" | "FLASH";
@@ -44,6 +45,17 @@ export interface ProgramDiscoveryOptions {
   searchRoots?: string[];
   maxDepth?: number;
   expectedDevice?: string;
+}
+
+export function programSearchRootsFromEnvironment(): string[] | undefined {
+  const configured = process.env.C2000_PROGRAM_SEARCH_ROOTS;
+  return configured ? configured.split(path.delimiter).filter(Boolean) : undefined;
+}
+
+export function resolveProgramSearchRoots(configuredRoots?: string[], workspacePath?: string): string[] {
+  return programSearchRootsFromEnvironment() ?? (configuredRoots?.length
+    ? configuredRoots
+    : [normalizeWorkspacePath(workspacePath) ?? process.cwd()]);
 }
 
 export async function discoverAcceptancePrograms(options: ProgramDiscoveryOptions = {}): Promise<ProgramDiscoveryResult> {

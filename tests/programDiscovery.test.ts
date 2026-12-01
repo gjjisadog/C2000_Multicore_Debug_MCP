@@ -2,10 +2,26 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
-import { describe, expect, test } from "vitest";
-import { discoverAcceptancePrograms, validateProgramPair } from "../src/hardware/programDiscovery.js";
+import { describe, expect, test, vi } from "vitest";
+import { discoverAcceptancePrograms, resolveProgramSearchRoots, validateProgramPair } from "../src/hardware/programDiscovery.js";
 
 describe("hardware acceptance program discovery", () => {
+  test("resolves roots from env, configured roots, the workspace, then cwd", () => {
+    try {
+      const workspace = path.resolve("ccs-workspace");
+      const configuredRoots = [path.resolve("builds")];
+      const envRoots = [path.resolve("env-builds-one"), path.resolve("env-builds-two")];
+      vi.stubEnv("C2000_PROGRAM_SEARCH_ROOTS", envRoots.join(path.delimiter));
+      expect(resolveProgramSearchRoots(configuredRoots, workspace)).toEqual(envRoots);
+      vi.stubEnv("C2000_PROGRAM_SEARCH_ROOTS", undefined);
+      expect(resolveProgramSearchRoots(configuredRoots, workspace)).toEqual(configuredRoots);
+      expect(resolveProgramSearchRoots([], workspace)).toEqual([workspace]);
+      expect(resolveProgramSearchRoots()).toEqual([process.cwd()]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("uses explicit CPU program paths before scanning roots", async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-program-discovery-"));
     const explicitCpu1 = path.join(tempDir, "explicit-cpu1.out");

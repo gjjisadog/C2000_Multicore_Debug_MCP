@@ -17,10 +17,8 @@ describe("Hardware acceptance readiness script contract", () => {
     expect(source).not.toContain('from "../src/hardware/preflight.js"');
     expect(source).not.toContain('from "node:fs/promises"');
     expect(source).toContain("programDiscovery");
-    expect(source).toContain("C2000_PROGRAM_SEARCH_ROOTS");
-    expect(source).toContain("C2000_ALLOW_EXISTING_DEBUG_PROCESSES");
-    expect(source).toContain("allowExistingDebugProcesses");
-    expect(source).toContain("workspace_ccstheia");
+    expect(source).toContain("arguments: acceptanceReadinessArguments()");
+    expect(source).toContain("env: acceptanceMcpEnvironment()");
     expect(source).toContain('name: "c2000_getToolContracts"');
     expect(source).not.toContain('name: "c2000_getDebugBoundary"');
     expect(source).not.toContain('name: "c2000_getHardwarePreflight"');

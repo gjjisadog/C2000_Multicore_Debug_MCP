@@ -2331,39 +2331,29 @@ npm run acceptance:preflight
 Before running target-touching acceptance, use the MCP stdio readiness check. It is read-only: it starts the built MCP server, checks `c2000_getToolContracts`, calls `c2000_getAcceptanceReadiness`, and prints `readyForHardwareAcceptance`, `blockers`, and the exact next command. The script also asserts that `nextCommand` enables both `C2000_RUN_LAUNCH=1` and `C2000_RUN_ISOLATION=1` and runs `npm run acceptance:ccs:mcp`, so a malformed handoff to hardware acceptance fails before the target is touched. It does not create a debug session, connect cores, load programs, run, pause, or reset:
 
 ```bash
-C2000_MCP_CCS_INSTALL_PATH="/absolute/path/to/ccs" \
-C2000_MCP_CCXML_PATH="/absolute/path/to/board.ccxml" \
-C2000_CPU1_OUT="/absolute/path/to/cpu1.out" \
-C2000_CPU2_OUT="/absolute/path/to/cpu2.out" \
-npm run acceptance:ready
+C2000_HARDWARE_TEST=1 npm run acceptance:ready
 ```
 
 `acceptance:ready` exits with code `0` only when the host-side checks pass and no existing debug-related process appears to own the XDS probe. It exits with code `2` when the report was produced but blockers remain, such as an existing `DSLite` process. To intentionally accept that risk, set `C2000_ALLOW_EXISTING_DEBUG_PROCESSES=1`; readiness then records the existing owner under `warnings`, marks `debugProcessOwnership.overrideAccepted: true`, and includes the same override in `nextCommand`.
 
-With a daemon, pass `boardId` to `c2000_getAcceptanceReadiness` or set `C2000_BOARD_ID` for `acceptance:ready` when multiple boards are registered. Readiness checks the selected board's probe serial, registered `.ccxml`, worker route, and lease. It includes the board and `.ccxml` in `nextLaunchArguments` and carries the same selection into the generated `acceptance:ccs:mcp` command. A single registered board is selected automatically.
+With a daemon, pass `boardId` to `c2000_getAcceptanceReadiness` or set `C2000_BOARD_ID` for the acceptance scripts when multiple boards are registered. Readiness checks the selected board's probe serial, registered `.ccxml`, worker route, and lease. It reports the board and `.ccxml` in `nextLaunchArguments` and passes the board ID to the generated `acceptance:ccs:mcp` command. A single registered board is selected automatically.
 
-If `C2000_CPU1_OUT` or `C2000_CPU2_OUT` is not set, `acceptance:ready`, `acceptance:ccs`, and `acceptance:ccs:mcp` perform a read-only `.out` discovery pass before reporting blockers or touching the target. By default they search `~/workspace_ccstheia`; set `C2000_PROGRAM_SEARCH_ROOTS` to one or more roots separated by the platform path delimiter (`:` on macOS/Linux, `;` on Windows) to search another workspace. The same roots can be persisted as the top-level `programSearchRoots` array in the MCP config; the installer writes its `--workspace` value there automatically. Explicit `C2000_CPU1_OUT` and `C2000_CPU2_OUT` values still win over discovery. The JSON report includes `programDiscovery` with the selected CPU1/CPU2 `.out` paths, candidate lists, and whether each path came from env or discovery. The printed readiness `nextCommand` uses discovered paths when available.
+If `C2000_CPU1_OUT` or `C2000_CPU2_OUT` is not set, `acceptance:ready`, `acceptance:ccs`, and `acceptance:ccs:mcp` look for `.out` files before touching the target. They use `C2000_PROGRAM_SEARCH_ROOTS` first, then `programSearchRoots`, then `ccs.workspacePath`, then the working directory. Environment search roots are separated by `:` on macOS/Linux and `;` on Windows. The installer saves `--workspace` as both the CCS workspace and a program search root. Explicit CPU image paths take precedence over discovery. The JSON report lists candidates and selected images in `programDiscovery`. The readiness `nextCommand` uses the selected paths.
 
 Dual-core discovery selects a unique compatible pair from a shared build directory, including sibling CCS core projects. If several pairs match or the images are in different build directories, `programDiscovery.selectionIssue` explains the blocker and the per-core candidate lists show the available paths. Supply both paths explicitly to resolve it. For reproducible IPC acceptance, pass both `.out` and `.map` paths and their SHA-256 values from the intended build.
 
-Safe default mode connects both cores, loads CPU1/CPU2 programs, and reads a multicore snapshot. If the CPU program paths can be discovered from `~/workspace_ccstheia`, the `C2000_CPU1_OUT` and `C2000_CPU2_OUT` lines below are optional:
+Safe default mode connects both cores, loads CPU1/CPU2 programs, and reads a multicore snapshot. Direct CCS acceptance uses `ccs.ccxmlPath` from the MCP config or `C2000_MCP_CCXML_PATH`. For example, with discoverable CCS and CPU images:
 
 ```bash
-C2000_MCP_CCS_INSTALL_PATH="/absolute/path/to/ccs" \
+C2000_HARDWARE_TEST=1 \
 C2000_MCP_CCXML_PATH="/absolute/path/to/board.ccxml" \
-C2000_CPU1_OUT="/absolute/path/to/cpu1.out" \
-C2000_CPU2_OUT="/absolute/path/to/cpu2.out" \
 npm run acceptance:ccs
 ```
 
-The equivalent end-to-end MCP stdio path starts the built MCP server, checks `c2000_getToolContracts`, calls `c2000_getDebugBoundary` and `c2000_getHardwarePreflight`, then performs the same connect/load/snapshot flow through MCP `tools/call`:
+MCP stdio acceptance checks the same readiness report before the connect/load/snapshot flow and uses the selected board's registered `.ccxml`. With one registered board and discoverable CPU images:
 
 ```bash
-C2000_MCP_CCS_INSTALL_PATH="/absolute/path/to/ccs" \
-C2000_MCP_CCXML_PATH="/absolute/path/to/board.ccxml" \
-C2000_CPU1_OUT="/absolute/path/to/cpu1.out" \
-C2000_CPU2_OUT="/absolute/path/to/cpu2.out" \
-npm run acceptance:ccs:mcp
+C2000_HARDWARE_TEST=1 npm run acceptance:ccs:mcp
 ```
 
 Run/pause isolation mode is opt-in because it changes target execution state:

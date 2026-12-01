@@ -1,5 +1,26 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, test } from "vitest";
+import path from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { buildAcceptanceEvidencePlan, getDebugBoundary } from "../src/debug/boundary.js";
+import { getToolContracts } from "../src/mcp/tools.js";
+import { acceptanceMcpEnvironment, acceptanceReadinessArguments } from "../scripts/ccs-acceptance-environment.js";
+
+const { callTool } = vi.hoisted(() => ({ callTool: vi.fn() }));
+vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({ Client: class {
+  connect = vi.fn();
+  close = vi.fn().mockResolvedValue(undefined);
+  callTool = callTool;
+} }));
+vi.mock("@modelcontextprotocol/sdk/client/stdio.js", () => ({
+  getDefaultEnvironment: () => ({}),
+  StdioClientTransport: class { stderr = null; }
+}));
+vi.mock("../scripts/hardware-opt-in.js", () => ({
+  requireHardwareOptIn: vi.fn(),
+  requireSupportedHardwareRuntime: vi.fn()
+}));
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("MCP hardware acceptance script contract", () => {
   test("provides a stdio MCP path for real CCS hardware acceptance", async () => {
@@ -15,15 +36,9 @@ describe("MCP hardware acceptance script contract", () => {
     expect(source).toContain('name: "c2000_getToolContracts"');
     expect(source).toContain('name: "c2000_getDebugBoundary"');
     expect(source).toContain('name: "c2000_getAcceptanceEvidence"');
-    expect(source).toContain('name: "c2000_getHardwarePreflight"');
-    expect(source).toContain("discoverAcceptancePrograms");
-    expect(source).toContain('name: "c2000_discoverAcceptancePrograms"');
+    expect(source).toContain('name: "c2000_getAcceptanceReadiness"');
     expect(source).not.toContain('from "../src/hardware/programDiscovery.js"');
     expect(source).toContain("programDiscovery");
-    expect(source).toContain("C2000_PROGRAM_SEARCH_ROOTS");
-    expect(source).toContain("workspace_ccstheia");
-    expect(source).toContain("debugProcessDetails");
-    expect(source).toContain("formatDebugProcessOwners");
     expect(source).toContain('name: "c2000_createDebugSession"');
     expect(source).toContain('name: "c2000_getSessionTopology"');
     expect(source).toContain('name: "c2000_connectCores"');
@@ -39,13 +54,57 @@ describe("MCP hardware acceptance script contract", () => {
   test("passes DSS timeout and optional log file into the stdio MCP server", async () => {
     const source = await readFile("scripts/ccs-mcp-hardware-acceptance.ts", "utf8");
 
-    expect(source).toContain('const dssTimeoutMs = process.env.C2000_MCP_DSS_TIMEOUT_MS ?? "300000"');
+    vi.stubEnv("C2000_MCP_DSS_TIMEOUT_MS", "42000");
+    vi.stubEnv("C2000_MCP_LOG_FILE", "acceptance.log");
+    const roots = ["build-one", "build-two"];
+    vi.stubEnv("C2000_PROGRAM_SEARCH_ROOTS", roots.join(path.delimiter));
+    expect(acceptanceMcpEnvironment()).toMatchObject({
+      C2000_MCP_DSS_TIMEOUT_MS: "42000",
+      C2000_MCP_LOG_FILE: "acceptance.log",
+      C2000_PROGRAM_SEARCH_ROOTS: roots.join(path.delimiter)
+    });
+    expect(acceptanceReadinessArguments().searchRoots).toEqual(roots);
+    expect(source).toContain("env: acceptanceMcpEnvironment()");
     expect(source).toContain('const mcpRequestTimeoutMs = Number.parseInt(process.env.C2000_MCP_REQUEST_TIMEOUT_MS ?? "600000", 10)');
-    expect(source).toContain("C2000_MCP_DSS_TIMEOUT_MS: dssTimeoutMs");
-    expect(source).toContain("...(process.env.C2000_MCP_LOG_FILE ? { C2000_MCP_LOG_FILE: process.env.C2000_MCP_LOG_FILE } : {})");
     expect(source).toContain("function callTool(params: Parameters<Client[\"callTool\"]>[0])");
     expect(source).toContain("return client.callTool(params, undefined, { timeout: mcpRequestTimeoutMs });");
     expect(source).toContain("structured(await callTool({");
+  });
+
+  test.each([true, false])("uses board readiness before target access when ready=%s", async ready => {
+    vi.resetModules();
+    callTool.mockReset();
+    vi.stubEnv("C2000_MCP_CCXML_PATH", undefined);
+    vi.stubEnv("C2000_PROGRAM_SEARCH_ROOTS", undefined);
+    vi.stubEnv("C2000_BOARD_ID", undefined);
+    const responses = {
+      c2000_getToolContracts: { tools: getToolContracts() },
+      c2000_getAcceptanceReadiness: {
+        readyForHardwareAcceptance: ready,
+        blockers: ready ? [] : ["Probe not enumerated"],
+        nextLaunchArguments: { boardId: "registered-board", ccxmlPath: "registered.ccxml" },
+        programDiscovery: { cpu1: { selected: "cpu1.out" }, cpu2: { selected: "cpu2.out" } },
+        preflight: {}
+      },
+      c2000_getDebugBoundary: getDebugBoundary(),
+      c2000_getAcceptanceEvidence: buildAcceptanceEvidencePlan()
+    };
+    callTool.mockImplementation(async ({ name }) => {
+      if (name === "c2000_createDebugSession") throw new Error("Mock stopped before target access");
+      return { structuredContent: { success: true, ...responses[name as keyof typeof responses] } };
+    });
+
+    await expect(import("../scripts/ccs-mcp-hardware-acceptance.js")).rejects.toThrow(
+      ready ? "Mock stopped before target access" : "Probe not enumerated"
+    );
+    expect(callTool.mock.calls[1]?.[0].arguments).toMatchObject({ ccxmlPath: undefined, searchRoots: undefined });
+    const launch = callTool.mock.calls.find(([request]) => request.name === "c2000_createDebugSession")?.[0];
+    if (ready) {
+      expect(launch?.arguments).toMatchObject({ boardId: "registered-board" });
+      expect(launch?.arguments).not.toHaveProperty("ccxmlPath");
+    } else {
+      expect(launch).toBeUndefined();
+    }
   });
 
   test("checks tool contracts before touching the target", async () => {

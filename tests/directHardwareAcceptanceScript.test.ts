@@ -45,8 +45,7 @@ describe("Direct hardware acceptance script contract", () => {
     expect(source).toContain("session.memory.loadProgram(programUri)");
     expect(source).toContain("discoverAcceptancePrograms");
     expect(source).toContain("programDiscovery");
-    expect(source).toContain("C2000_PROGRAM_SEARCH_ROOTS");
-    expect(source).toContain("workspace_ccstheia");
+    expect(source).toContain("resolveProgramSearchRoots(config.programSearchRoots, workspacePath)");
     expect(source).toContain("debugProcessDetails");
     expect(source).toContain("formatDebugProcessOwners");
     expect(source).toContain("tools.getSessionTopology");
@@ -149,8 +148,8 @@ describe("Direct hardware acceptance script contract", () => {
   test("uses configurable DSS timeout for direct CCS scripting acceptance", async () => {
     const source = await readFile("scripts/ccs-hardware-acceptance.ts", "utf8");
 
-    expect(source).toContain('const dssTimeoutMs = Number.parseInt(process.env.C2000_MCP_DSS_TIMEOUT_MS ?? "300000", 10)');
-    expect(source).toContain("const environment = await resolveTiEnvironment({");
-    expect(source).toContain("new CcsScriptingAdapter({ ccsInstallPath, dssTimeoutMs })");
+    expect(source).toContain("const config = await loadConfig()");
+    expect(source).toContain("ccxmlPath, dssTimeoutMs = 300000 } = config.ccs");
+    expect(source).toContain("new CcsScriptingAdapter({ ccsInstallPath, workspacePath, dssTimeoutMs })");
   });
 });
