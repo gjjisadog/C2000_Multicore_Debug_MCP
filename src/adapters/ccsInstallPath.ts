@@ -44,7 +44,7 @@ export function isCcsInstallPath(installPath: string, platform: NodeJS.Platform 
  */
 export function scoreCcsInstallPath(installPath: string): number {
   const normalized = installPath.replace(/\\/g, "/");
-  const match = /(?:^|\/)ccs[_-]?(\d{2})(?:[._-]?(\d{1,2}))?/i.exec(normalized);
+  const match = /(?:^|\/)ccs[_-]?(\d{2})(?:[._-]?(\d{1,2}))?(?:[._-]\d+)*(?:\/|$)/i.exec(normalized);
   if (match) {
     const major = Number.parseInt(match[1], 10);
     const minor = match[2] ? Number.parseInt(match[2], 10) : 0;

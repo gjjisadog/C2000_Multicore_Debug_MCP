@@ -140,7 +140,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $repositoryRoot "skills") -Destination $stagingPackage -Recurse -Force
 
   $setupEntrypoint = Join-Path $runtimeOut "installer\index.js"
-  $setupArguments = @("install", "--workspace", $repositoryRoot) + @($InstallerArguments)
+  $setupArguments = @("install", "--default-workspace", $repositoryRoot) + @($InstallerArguments)
   & node $setupEntrypoint @setupArguments
   Assert-LastExitCode "C2000 Multicore MCP source installation failed."
 } finally {

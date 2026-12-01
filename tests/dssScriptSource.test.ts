@@ -100,6 +100,21 @@ describe("DSS generated scripts", () => {
     expect(persistentServerScriptSource(json2Path)).toContain(`load("${escapedJson2Path}");`);
   });
 
+  test("reads Node's UTF-8 JSON and preserves a non-ASCII CCS path on legacy code pages", () => {
+    const json2Path = resolveDssJson2Path("D:\\测试板\\工具", "win32");
+    for (const generate of [dssCommandScriptSource, persistentServerScriptSource]) {
+      const source = generate(json2Path);
+      const literal = /^load\((.*)\);$/m.exec(source)?.[1];
+      expect(literal).toBeDefined();
+      expect(literal).not.toMatch(/[^\x00-\x7f]/);
+      expect(JSON.parse(literal!)).toBe(json2Path);
+      expect(source).toContain('JSON.parse(readFile(String(args[0]), "UTF-8"))');
+    }
+    const server = persistentServerScriptSource(json2Path);
+    expect(server).toContain('new InputStreamReader(client.getInputStream(), "UTF-8")');
+    expect(server).toContain('new OutputStreamWriter(client.getOutputStream(), "UTF-8")');
+  });
+
   test("DSS getState reports Disconnected before evaluating run or halt state", () => {
     const statelessSource = dssCommandScriptSource(resolveDssJson2Path("/Applications/ti/ccs2100/ccs"));
     const persistentSource = persistentServerScriptSource(resolveDssJson2Path("/Applications/ti/ccs2100/ccs"));

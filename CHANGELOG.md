@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.31 - 2026-12-01
+
+- Match TI's Eclipse launcher detection when starting DSS and prefer versioned
+  CCS installations during discovery.
+- Start persistent DSS with a single script, preserve Unicode paths and
+  responses, and report the last startup stage and selected TI paths on failure.
+- Preserve the installed configuration and board registry location during
+  upgrades and repairs, including same-version source reinstalls.
+
 ## 0.7.30 - 2026-12-01
 
 - Discover firmware images from configured search roots, the CCS workspace,
