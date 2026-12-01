@@ -48,6 +48,11 @@ slot, so installation does not require disconnecting Codex.
 
 ## Upgrade and uninstall
 
+For a repair or upgrade, run `install.cmd` against the existing installation.
+A reinstall keeps the installed configuration, including the CCS path, board
+definitions and SQLite registry location. Pass `--config` to supply a
+replacement, or `--workspace` to update the workspace and its search roots.
+
 Each release is installed into an immutable `versions\` slot. `current.json`
 records the active slot, entrypoint, configuration, and private runtime path.
 Reinstalling an unchanged version reuses its slot. A changed build of the same

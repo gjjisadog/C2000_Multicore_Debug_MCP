@@ -37,7 +37,8 @@ describe("ccs install path discovery", () => {
     const root = await mkdtemp(path.join(tmpdir(), "c2000-ccs-root-"));
     const oldInstall = path.join(root, "ccs1281", "ccs");
     const newInstall = path.join(root, "ccs21.0", "ccs");
-    for (const install of [oldInstall, newInstall]) {
+    const shim = path.join(root, "ccs21shim");
+    for (const install of [oldInstall, newInstall, shim]) {
       const bin = path.join(install, "ccs_base", "scripting", "bin");
       await mkdir(bin, { recursive: true });
       await writeFile(path.join(bin, process.platform === "win32" ? "dss.bat" : "dss.sh"), "#!/bin/sh\n");
@@ -53,6 +54,8 @@ describe("ccs install path discovery", () => {
     const resolved = await resolveCcsInstallPath({ searchRoots: [root], envInstallPath: "" });
     expect(resolved.source).toBe("discovered");
     expect(resolved.installPath).toBe(path.resolve(newInstall));
+    expect(resolveCcsInstallPathSync({ searchRoots: [root], envInstallPath: "" }).installPath).toBe(path.resolve(newInstall));
+    expect(scoreCcsInstallPath(shim)).toBeLessThan(scoreCcsInstallPath(oldInstall));
   });
 
   test("explicit installPath wins over discovery", async () => {

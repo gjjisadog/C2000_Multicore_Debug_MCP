@@ -166,7 +166,7 @@ describe("one-command installer", () => {
       await writeFile(path.join(installDirectory, "dist", "src", "runtime-manifest.json"), JSON.stringify(oldManifest));
 
       const baseArgs = [
-        "install", "--install-root", installRoot, "--workspace", temporary,
+        "install", "--install-root", installRoot, "--default-workspace", temporary,
         "--no-register", "--no-skill", "--no-doctor"
       ];
       const dependencies = { packageRoot, homeDirectory: path.join(temporary, "home"), cwd: temporary };
@@ -179,12 +179,29 @@ describe("one-command installer", () => {
       expect(await readFile(upgraded.supervisorEntrypoint, "utf8")).toBe("");
       expect(await readFile(path.join(installDirectory, "dist", "src", "index.js"), "utf8")).toBe("old-runtime");
 
+      const boardConfig = {
+        ccs: { installPath: "C:/ti/ccs1281/ccs", workspacePath: "old-workspace" },
+        boards: [{ boardId: "test-board", probeSerial: "test-probe", ccxmlPath: "target.ccxml" }],
+        storage: { sqlitePath: path.join(temporary, "board-registry.sqlite") },
+        filesystem: { allowedReadRoots: ["old-workspace", "extra"], allowedWriteRoots: ["logs"] },
+        programSearchRoots: ["old-workspace", "artifacts"]
+      };
+      const original = JSON.stringify(boardConfig);
+      await writeFile(upgraded.configPath, original);
       const reused = await runSetup(parseSetupArgs(baseArgs), dependencies);
+      expect(await readFile(reused.configPath, "utf8")).toBe(original);
       expect(reused.runtimeAction).toBe("reused");
       expect(reused.installDirectory).toBe(upgraded.installDirectory);
       expect(await readFile(reused.entrypoint, "utf8")).toBe("new-runtime");
 
-      const sideBySide = await runSetup(parseSetupArgs([...baseArgs, "--force"]), dependencies);
+      const newWorkspace = path.join(temporary, "new-workspace");
+      const sideBySide = await runSetup(parseSetupArgs([...baseArgs, "--force", "--workspace", newWorkspace]), dependencies);
+      expect(JSON.parse(await readFile(sideBySide.configPath, "utf8"))).toEqual({
+        ...boardConfig,
+        ccs: { ...boardConfig.ccs, workspacePath: newWorkspace },
+        filesystem: { ...boardConfig.filesystem, allowedReadRoots: [newWorkspace, "extra"] },
+        programSearchRoots: [newWorkspace, "artifacts"]
+      });
       expect(sideBySide.runtimeAction).toBe("installed-side-by-side");
       expect(sideBySide.installDirectory).not.toBe(installDirectory);
       expect(sideBySide.installDirectory).toContain(`${installDirectory}-build`);

@@ -106,15 +106,16 @@ export class DssCliBridge implements CcsScriptingBridge {
   }
 
   async execute(command: CcsScriptingCommand): Promise<Record<string, unknown>> {
-    const dssScriptPath = this.options.dssScriptPath ?? resolveDssScriptPath(this.options.ccsInstallPath);
+    const ccsRoot = resolveCcsRoot(this.options.ccsInstallPath);
+    const dssScriptPath = this.options.dssScriptPath ?? resolveDssScriptPath(ccsRoot);
     await assertExecutableExists(dssScriptPath);
-    const launch = resolveDssLaunch(dssScriptPath, this.options.ccsInstallPath, this.options.workspacePath);
+    const launch = resolveDssLaunch(dssScriptPath, ccsRoot, this.options.workspacePath);
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-dss-"));
     const commandPath = path.join(tempDir, "command.json");
     const scriptPath = path.join(tempDir, "c2000-dss-command.js");
     try {
       await writeFile(commandPath, JSON.stringify({ ...command, timeoutMs: command.timeoutMs ?? this.options.timeoutMs ?? 15000 }), "utf8");
-      await writeFile(scriptPath, dssCommandScriptSource(resolveDssJson2Path(this.options.ccsInstallPath)), "utf8");
+      await writeFile(scriptPath, dssCommandScriptSource(resolveDssJson2Path(ccsRoot)), "utf8");
       const { stdout, stderr } = await execFileAsync(launch.command, dssLaunchArguments(launch, [scriptPath, commandPath]), {
         timeout: command.timeoutMs ?? this.options.timeoutMs ?? 30000,
         maxBuffer: 1024 * 1024 * 8,
@@ -367,25 +368,16 @@ importPackage(Packages.com.ti.ccstudio.scripting.environment);
 importPackage(Packages.java.lang);
 importPackage(Packages.java.io);
 
-load("${escapeForDssString(json2Path)}");
+load(${dssScriptLiteral(json2Path)});
 
-function readText(filePath) {
-  var reader = new BufferedReader(new FileReader(filePath));
-  var line;
-  var text = "";
-  while ((line = reader.readLine()) != null) {
-    text += line;
-  }
-  reader.close();
-  return text;
-}
+var resultOutput = new PrintWriter(new OutputStreamWriter(java.lang.System.out, "UTF-8"), true);
 
 function printResult(result) {
-  java.lang.System.out.println("__C2000_MCP_RESULT__" + JSON.stringify({ success: true, result: result }));
+  resultOutput.println("__C2000_MCP_RESULT__" + JSON.stringify({ success: true, result: result }));
 }
 
 function printError(error) {
-  java.lang.System.out.println("__C2000_MCP_RESULT__" + JSON.stringify({ success: false, error: String(error) }));
+  resultOutput.println("__C2000_MCP_RESULT__" + JSON.stringify({ success: false, error: String(error) }));
 }
 
 function withCoreIdentity(command, value) {
@@ -403,7 +395,7 @@ var debugSession = null;
 
 try {
   var args = this.arguments;
-  var command = JSON.parse(readText(String(args[0])));
+  var command = JSON.parse(readFile(String(args[0]), "UTF-8"));
   var script = ScriptingEnvironment.instance();
   if (command.timeoutMs) {
     script.setScriptTimeout(command.timeoutMs);
@@ -498,6 +490,8 @@ export function formatExpressionAssignmentValue(value: ExpressionAssignmentValue
   return String(value);
 }
 
-function escapeForDssString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+export function dssScriptLiteral(value: string | object): string {
+  // Rhino can load the generated script using the Windows system code page.
+  return JSON.stringify(value).replace(/[^\x00-\x7f]/g, char =>
+    "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }

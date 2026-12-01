@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import type { CcsBridgeCreateSessionOptions, CcsScriptingBridge, CcsScriptingCommand } from "./CcsScriptingBridge.js";
-import { dssLaunchArguments, dssProgramLoadHelperSource, resolveCcsRoot, resolveDssJson2Path, resolveDssLaunch, resolveDssScriptPath } from "./CcsScriptingBridge.js";
+import { dssLaunchArguments, dssProgramLoadHelperSource, dssScriptLiteral, resolveCcsRoot, resolveDssJson2Path, resolveDssLaunch, resolveDssScriptPath } from "./CcsScriptingBridge.js";
 import { DebugMcpError } from "../utils/errors.js";
 import { dssResetHelperSource } from "./DssResetSource.js";
 import { PersistentCoreChannel } from "./PersistentCoreChannel.js";
@@ -207,6 +207,14 @@ export class PersistentDssBridge implements CcsScriptingBridge {
   }
 }
 
+export function dssWorkspaceArguments(ccsRoot: string, tempDir: string, platform = process.platform): string[] {
+  // Match dss.bat/dss.sh: only the Eclipse executable selects the workspace-aware launcher.
+  const executable = platform === "win32" ? "eclipsec.exe" : "ccstudio";
+  return existsSync(path.join(ccsRoot, "eclipse", executable))
+    ? ["-dss.workspace", path.join(tempDir, "eclipse-workspace")]
+    : [];
+}
+
 class DefaultDssServerLauncher implements DssServerLauncher {
   constructor(private readonly options: PersistentDssBridgeOptions) {}
 
@@ -244,24 +252,25 @@ class DefaultDssServerLauncher implements DssServerLauncher {
     basePort: number
   ): Promise<DssServerHandle> {
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-dss-server-"));
-    const configPath = path.join(tempDir, "server-config.json");
     const scriptPath = path.join(tempDir, "c2000-persistent-server.js");
-    const dssScriptPath = this.options.dssScriptPath ?? resolveDssScriptPath(this.options.ccsInstallPath);
-    const launch = resolveDssLaunch(dssScriptPath, this.options.ccsInstallPath, this.options.workspacePath);
     const ccsRoot = resolveCcsRoot(this.options.ccsInstallPath);
+    const dssScriptPath = this.options.dssScriptPath ?? resolveDssScriptPath(ccsRoot);
+    const json2Path = resolveDssJson2Path(ccsRoot);
+    const launch = resolveDssLaunch(dssScriptPath, ccsRoot, this.options.workspacePath);
     // Eclipse locks its workspace even when DSS starts headless.
-    const workspaceArgs = existsSync(path.join(ccsRoot, "eclipse"))
-      ? ["-dss.workspace", path.join(tempDir, "eclipse-workspace")]
-      : [];
-    const launchArgs = dssLaunchArguments(launch, [...workspaceArgs, scriptPath, configPath]);
+    const workspaceArgs = dssWorkspaceArguments(ccsRoot, tempDir);
+    const launchArgs = dssLaunchArguments(launch, [...workspaceArgs, scriptPath]);
     const processStartTime = new Date().toISOString();
     const commandLineHash = createHash("sha256").update(JSON.stringify([launch.command, ...launchArgs])).digest("hex");
     const authToken = randomBytes(32).toString("base64url");
-    await writeFile(configPath, JSON.stringify({ ...options, host, basePort, authToken, timeoutMs: this.options.timeoutMs ?? 15000 }), "utf8");
-    await writeFile(scriptPath, persistentServerScriptSource(resolveDssJson2Path(this.options.ccsInstallPath)), "utf8");
+    const source = persistentServerScriptSource(json2Path, {
+      ccxmlPath: options.ccxmlPath, coreMap: options.coreMap, host, basePort,
+      timeoutMs: this.options.timeoutMs ?? 15000
+    });
+    await writeFile(scriptPath, source, { encoding: "utf8", mode: 0o600 });
     const child = spawn(launch.command, launchArgs, {
       stdio: ["ignore", "pipe", "pipe"],
-      env: launch.env,
+      env: { ...launch.env, C2000_DSS_AUTH_TOKEN: authToken },
       cwd: launch.cwd,
       windowsHide: true,
       // On POSIX, keep the complete DSS launcher tree in a session-owned
@@ -281,8 +290,11 @@ class DefaultDssServerLauncher implements DssServerLauncher {
       await waitForReady(child, this.options.startupMs ?? this.options.timeoutMs ?? 60000, output);
     } catch (error) {
       process.removeListener("exit", killChildOnParentExit);
-      killChildOnParentExit();
+      if (child.pid !== undefined) await terminateProcessTree(child, true);
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      if (error instanceof DebugMcpError) {
+        throw new DebugMcpError(error.code, error.message, { ...error.details, ccsInstallPath: ccsRoot, dssScriptPath, json2Path });
+      }
       throw error;
     }
     return {
@@ -697,16 +709,24 @@ async function waitForReady(child: ChildProcess, timeoutMs: number, output = cre
         stderr: output.stderrTail()
       }
     ))), timeoutMs);
+    const readyLine = /(?:^|\n)C2000_DSS_SERVER_READY\r?\n/;
     child.stdout?.on("data", chunk => {
       output.appendStdout(chunk.toString("utf8"));
-      if (output.stdoutTail().includes("C2000_DSS_SERVER_READY")) {
+      if (!settled && readyLine.test(output.stdoutTail())) {
         finish(() => resolve());
       }
     });
     child.stderr?.on("data", chunk => {
       output.appendStderr(chunk.toString("utf8"));
+      if (!settled && readyLine.test(output.stderrTail())) {
+        finish(() => resolve());
+      }
     });
-    child.on("exit", code => {
+    child.once("error", error => {
+      finish(() => reject(new DebugMcpError("DssLaunchFailed", `Failed to start persistent DSS server: ${error.message}`)));
+    });
+    // Eclipse can exit with code zero on a Rhino exception. Drain its output first.
+    child.once("close", code => {
       finish(() => reject(new DebugMcpError("DssLaunchFailed", `Persistent DSS server exited before ready: ${code}`, {
         exitCode: code,
         stdout: output.stdoutTail(),
@@ -716,7 +736,13 @@ async function waitForReady(child: ChildProcess, timeoutMs: number, output = cre
   });
 }
 
-export function persistentServerScriptSource(json2Path: string): string {
+export function persistentServerScriptSource(json2Path: string, startup?: {
+  ccxmlPath: string;
+  coreMap: CcsBridgeCreateSessionOptions["coreMap"];
+  host: string;
+  basePort: number;
+  timeoutMs: number;
+}): string {
   return String.raw`
 importPackage(Packages.com.ti.debug.engine.scripting);
 importPackage(Packages.com.ti.ccstudio.scripting.environment);
@@ -727,16 +753,7 @@ importClass(java.lang.Thread, java.lang.Runnable);
 importClass(java.lang.Runtime);
 importClass(java.net.InetSocketAddress);
 
-load("${escapeForDssString(json2Path)}");
-
-function readText(filePath) {
-  var reader = new BufferedReader(new FileReader(filePath));
-  var line;
-  var text = "";
-  while ((line = reader.readLine()) != null) text += line;
-  reader.close();
-  return text;
-}
+load(${dssScriptLiteral(json2Path)});
 
 function writeResponse(output, response) {
   output.println(JSON.stringify(response));
@@ -753,10 +770,15 @@ function logDiagnostic(event, details) {
 }
 
 var args = this.arguments;
-var config = JSON.parse(readText(String(args[0])));
+logDiagnostic("startup:readConfig", {});
+var config = ${startup ? dssScriptLiteral(startup) : 'JSON.parse(readFile(String(args[0]), "UTF-8"))'};
+${startup ? 'config.authToken = java.lang.System.getenv("C2000_DSS_AUTH_TOKEN");' : ""}
+if (!config.authToken || !String(config.authToken).length) throw "Missing DSS session credential";
+logDiagnostic("startup:getServer", {});
 var script = ScriptingEnvironment.instance();
 script.setScriptTimeout(config.timeoutMs || 15000);
 var debugServer = script.getServer("DebugServer.1");
+logDiagnostic("startup:setConfig", {});
 debugServer.setConfig(config.ccxmlPath);
 var threads = [];
 var sessions = [];
@@ -1562,8 +1584,8 @@ function startCoreThread(port, boundCoreId) {
     run: function() {
       while (true) {
         var client = socket.accept();
-        var input = new BufferedReader(new InputStreamReader(client.getInputStream()));
-        var output = new PrintWriter(client.getOutputStream(), true);
+        var input = new BufferedReader(new InputStreamReader(client.getInputStream(), "UTF-8"));
+        var output = new PrintWriter(new OutputStreamWriter(client.getOutputStream(), "UTF-8"), true);
         var line = input.readLine();
         while (line != null) {
           try {
@@ -1685,18 +1707,16 @@ function startCoreThread(port, boundCoreId) {
 for (var i = 0; i < config.coreMap.length; i++) {
   var core = config.coreMap[i];
   var pattern = core.corePattern || core.coreName;
+  logDiagnostic("startup:openSession", { coreId: core.coreId, coreName: core.coreName });
   var session = debugServer.openSession("*", pattern);
   sessions.push(session);
   sessionsByCoreId[String(core.coreId)] = session;
   coreNamesByCoreId[String(core.coreId)] = core.coreName;
+  logDiagnostic("startup:bindSocket", { coreId: core.coreId, port: config.basePort + i });
   threads.push(startCoreThread(config.basePort + i, core.coreId));
 }
 
 java.lang.System.out.println("C2000_DSS_SERVER_READY");
 for (var j = 0; j < threads.length; j++) threads[j].join();
 `;
-}
-
-function escapeForDssString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
 }

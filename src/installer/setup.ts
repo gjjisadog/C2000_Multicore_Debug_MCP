@@ -14,6 +14,7 @@ export interface SetupOptions {
   configPath?: string;
   installRoot?: string;
   workspace?: string;
+  defaultWorkspace?: string;
   serverName: string;
   scope: "user" | "project";
   force: boolean;
@@ -116,6 +117,7 @@ export function parseSetupArgs(args: string[]): SetupOptions {
     if (arg === "--config") options.configPath = value();
     else if (arg === "--install-root") options.installRoot = value();
     else if (arg === "--workspace") options.workspace = value();
+    else if (arg === "--default-workspace") options.defaultWorkspace = value();
     else if (arg === "--name") options.serverName = value();
     else if (arg === "--scope") {
       const scope = value();
@@ -362,9 +364,27 @@ export async function runSetup(options: SetupOptions, dependencies: SetupDepende
       await cp(sourceConfig, installedConfigPath);
     }
   } else {
-    const workspace = options.workspace ? path.resolve(cwd, options.workspace) : undefined;
+    const initialWorkspace = options.workspace ?? options.defaultWorkspace;
+    const workspace = initialWorkspace ? path.resolve(cwd, initialWorkspace) : undefined;
     const config = createInstalledConfig(workspace, dataDirectory, cwd);
-    await writeFile(installedConfigPath, `${JSON.stringify(config, null, 2)}\n`);
+    try {
+      await writeFile(installedConfigPath, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (options.workspace && workspace) {
+        const existing = JSON.parse(await readFile(installedConfigPath, "utf8"));
+        const previousWorkspace = existing.ccs?.workspacePath;
+        const updateRoots = (roots: string[] = []) => [
+          workspace, ...roots.filter(root => root !== previousWorkspace && root !== workspace)
+        ];
+        await writeJsonAtomically(installedConfigPath, {
+          ...existing,
+          ccs: { ...existing.ccs, workspacePath: workspace },
+          filesystem: { ...existing.filesystem, allowedReadRoots: updateRoots(existing.filesystem?.allowedReadRoots) },
+          programSearchRoots: updateRoots(existing.programSearchRoots)
+        });
+      }
+    }
   }
 
   const entrypoint = path.join(installDirectory, "dist", "src", installedManifest.entrypoints.proxy);

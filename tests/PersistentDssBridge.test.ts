@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+  dssWorkspaceArguments,
   isRetryableXdsLaunchError,
   PersistentDssBridge,
   persistentServerScriptSource,
@@ -977,6 +978,37 @@ describe("PersistentDssBridge", () => {
     expect(disposed).toBe(true);
   });
 
+  test("only supplies Windows workspace arguments when dss.bat will run eclipsec.exe", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "dss-workspace-"));
+    try {
+      const eclipse = path.join(root, "eclipse");
+      await mkdir(eclipse);
+      await writeFile(path.join(eclipse, "ccstudio"), "");
+      expect(dssWorkspaceArguments(root, root, "win32")).toEqual([]);
+      await writeFile(path.join(eclipse, "eclipsec.exe"), "");
+      expect(dssWorkspaceArguments(root, root, "win32")).toEqual(["-dss.workspace", path.join(root, "eclipse-workspace")]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the startup stage when the launcher exits zero before readiness", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "dss-exit-"));
+    const windows = process.platform === "win32";
+    const dssScriptPath = path.join(root, windows ? "dss.bat" : "dss.sh");
+    const message = 'startup:readConfig failed before C2000_DSS_SERVER_READY';
+    try {
+      await writeFile(dssScriptPath, windows
+        ? `@echo off\r\necho ${message} 1>&2\r\nexit /b 0\r\n`
+        : `#!/bin/sh\necho '${message}' >&2\nexit 0\n`, { mode: 0o755 });
+      const bridge = new PersistentDssBridge({ ccsInstallPath: root, dssScriptPath });
+      await expect(bridge.createSession({ adapterSessionId: "exit", sessionName: "exit", ccxmlPath: "unused", coreMap }))
+        .rejects.toMatchObject({ code: "DssLaunchFailed", details: { exitCode: 0, stderr: expect.stringContaining(message) } });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test.each([false, true])("isolates Eclipse workspace when installed (%s) and releases the DSS process group", async eclipse => {
     if (process.platform === "win32") {
       return;
@@ -984,7 +1016,8 @@ describe("PersistentDssBridge", () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-dss-process-group-"));
     const dssScriptPath = path.join(tempDir, "fake-dss.sh");
     const adapterSessionId = "ccs-session-process-group";
-    if (eclipse) await mkdir(path.join(tempDir, "eclipse"));
+    await mkdir(path.join(tempDir, "eclipse"));
+    if (eclipse) await writeFile(path.join(tempDir, "eclipse", "ccstudio"), "");
     await writeFile(dssScriptPath, [
       "#!/bin/sh",
       "set -eu",
@@ -993,7 +1026,7 @@ describe("PersistentDssBridge", () => {
       "sleep 60 &",
       "child_pid=$!",
       "printf '%s\\n' \"$child_pid\" > \"$child_pid_file\"",
-      "printf 'C2000_DSS_SERVER_READY\\n'",
+      eclipse ? "printf 'C2000_DSS_SERVER_READY\\r\\n' >&2" : "printf 'C2000_DSS_SERVER_READY\\n'",
       "trap 'kill \"$child_pid\" 2>/dev/null || true; exit 0' TERM INT EXIT",
       "wait \"$child_pid\""
     ].join("\n"), "utf8");
@@ -1018,11 +1051,15 @@ describe("PersistentDssBridge", () => {
       const diagnostics = bridge.ownedProcesses()[0];
       expect(diagnostics.processGroupId).toBe(diagnostics.pid);
       const args = (await waitForTextFile(`${dssScriptPath}.args`)).split("\n");
-      const [scriptPath, configPath] = args.slice(-2);
+      const scriptPath = args[args.length - 1];
+      const source = await readFile(scriptPath, "utf8");
+      expect(source).not.toContain("readFile(String(args[0])");
+      expect(source).toContain(JSON.stringify(path.join(tempDir, "target.ccxml")));
+      expect(source).toContain('getenv("C2000_DSS_AUTH_TOKEN")');
       expect(path.basename(scriptPath)).toBe("c2000-persistent-server.js");
       expect(args).toEqual(eclipse
-        ? ["-dss.workspace", path.join(path.dirname(scriptPath), "eclipse-workspace"), scriptPath, configPath]
-        : [scriptPath, configPath]);
+        ? ["-dss.workspace", path.join(path.dirname(scriptPath), "eclipse-workspace"), scriptPath]
+        : [scriptPath]);
       const childPid = Number(await waitForTextFile(`${dssScriptPath}.child.pid`));
       expect(childPid).toBeGreaterThan(0);
 
