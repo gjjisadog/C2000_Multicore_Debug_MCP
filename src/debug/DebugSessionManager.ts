@@ -51,6 +51,8 @@ import { resolveCpu2FaultEvidenceOptions, resolveDiagnosticsDefaults, type Diagn
 import { valuesEqual } from "../utils/expressionMatch.js";
 import { sleep } from "../utils/async.js";
 import { SessionQueue } from "../utils/sessionQueue.js";
+import { tripRegisters, decodeTripRegister, type EpwmTripRequest } from "../hardware/epwmTrip.js";
+import { resolveOutAddress } from "../hardware/outSymbols.js";
 import { resolveAddressFromMap } from "../hardware/mapSymbols.js";
 import type { DebugProbeCoordinator, DebugProbeLease } from "../hardware/debugProbeCoordinator.js";
 import {
@@ -101,6 +103,7 @@ interface LogicalDebugSession {
 }
 
 export interface DebugSessionManagerOptions {
+  ccsInstallPath?: string;
   defaultCcxmlPath?: string;
   defaultCoreMap?: CoreConfig[];
   /** Base directory for relative program/map paths (usually ccs.workspacePath). */
@@ -118,6 +121,7 @@ export class DebugSessionManager {
   private readonly sessions = new Map<string, LogicalDebugSession>();
   private readonly queue = new SessionQueue();
   private readonly diagnostics: DiagnosticsDefaults;
+  private readonly ccsInstallPath?: string;
   private readonly defaultCcxmlPath?: string;
   private readonly defaultCoreMap: CoreConfig[];
   private readonly defaultWorkspacePath?: string;
@@ -130,6 +134,7 @@ export class DebugSessionManager {
     private readonly logger: Logger = noopLogger,
     options: DebugSessionManagerOptions = {}
   ) {
+    this.ccsInstallPath = options.ccsInstallPath;
     this.defaultCcxmlPath = options.defaultCcxmlPath;
     this.defaultCoreMap = options.defaultCoreMap ?? defaultF28P65xCoreMap;
     this.defaultWorkspacePath = normalizeWorkspacePath(options.defaultWorkspacePath);
@@ -521,7 +526,9 @@ export class DebugSessionManager {
         throw new DebugMcpError("DebugControlIncomplete", "Adapter breakpoint verification is inconsistent");
       }
       if ("state" in result) { core.state = result.state; core.pc = result.pc; }
-      return { ...result, sessionId, coreId, coreName: core.coreName, adapterSessionId: session.adapterSession.adapterSessionId };
+      const sourceLocation = "pc" in result && this.loadedPrograms.get(sessionId, coreId)
+        ? await this.resolveAddressUnlocked(sessionId, coreId, result.pc) : undefined;
+      return { ...result, ...(sourceLocation && { sourceLocation }), sessionId, coreId, coreName: core.coreName, adapterSessionId: session.adapterSession.adapterSessionId };
     });
   }
 
@@ -1254,6 +1261,32 @@ export class DebugSessionManager {
     this.logger.warn("debug session quarantined after CPU2 Flash load failure", {
       sessionId: session.sessionId,
       ...session.flashLoadQuarantine
+    });
+  }
+
+  async readEpwmTrip(input: EpwmTripRequest) {
+    const { sessionId, coreId, epwm } = input;
+    return this.exclusive(sessionId, async () => {
+      const { session, core } = this.requireCore(sessionId, coreId);
+      if (!(await this.getTargetStateUnlocked(sessionId, coreId)).connected) {
+        throw new DebugMcpError("CoreNotConnected", "Trip capture requires a connected core");
+      }
+      if (!this.adapter.readMemory && !this.adapter.readMemoryBatch) {
+        throw new DebugMcpError("MemoryReadFailed", "Adapter does not support trip status reads");
+      }
+      const definitions = tripRegisters(input);
+      const readings = await this.readMemoryRequests(session.adapterSession, coreId, "DATA",
+        definitions.map(({ address }) => ({ address, typeSize: 16 })));
+      const registers = definitions.map((register, i) => decodeTripRegister(register, readings[i]!));
+      const routes = input.routes.map(route => {
+        const status = registers.find(register => register.name === `CMPSS${route.cmpss}.COMPSTS`);
+        return { ...route, ostFlagSet: registers[1].fields?.[route.source] ?? null,
+          cbcFlagSet: registers[2].fields?.[route.source] ?? null, latchSet: status?.fields?.[route.comparator === "high" ? "COMPHLATCH" : "COMPLLATCH"] ?? null };
+      });
+      const complete = registers.every(register => register.raw !== null);
+      return { sessionId, coreId, coreName: core.coreName, epwm, success: complete, partial: !complete,
+        registers, routes, routeSource: "caller-project-routing", atomic: false, firstSource: null,
+        ...(!complete ? { error: { code: "TripCaptureIncomplete", message: "Some status words could not be read" } } : {}) };
     });
   }
 
@@ -2097,57 +2130,43 @@ export class DebugSessionManager {
   }
 
   private async resolvePcUnlocked(sessionId: string, coreId: CoreId): Promise<ResolveResult> {
-    const { session } = this.requireCore(sessionId, coreId);
     const pc = await this.readPcUnlocked(sessionId, coreId);
-    try {
-      const resolved = await this.adapter.resolveAddress(session.adapterSession, coreId, pc);
-      if (resolved.success !== true) {
-        const fallback = await this.resolveLoadedProgramMap(sessionId, coreId, pc);
-        if (fallback?.success) return { ...fallback, pc };
-      }
-      return {
-        success: true,
-        pc,
-        address: resolved.address ?? pc,
-        function: resolved.function,
-        sourceFile: resolved.sourceFile,
-        line: resolved.line,
-        offset: resolved.offset,
-        memoryRegion: resolved.memoryRegion,
-        resolutionSource: resolved.resolutionSource ?? "ccs",
-        partial: resolved.partial ?? resolved.success !== true,
-        ...(resolved.error ? { error: resolved.error } : resolved.success === false
-          ? { error: { code: "AddressResolveFailed", message: "Address-to-source mapping is partial or unavailable" } }
-          : {})
-      };
-    } catch (error) {
-      const fallback = await this.resolveLoadedProgramMap(sessionId, coreId, pc);
-      return fallback?.success
-        ? { ...fallback, pc }
-        : { success: true, pc, address: pc, partial: true, error: toStructuredError(error) };
-    }
+    const resolved = await this.resolveAddressUnlocked(sessionId, coreId, pc);
+    return { ...resolved, success: true, pc, partial: resolved.partial ?? !resolved.success };
   }
 
   async resolveAddress(sessionId: string, coreId: CoreId, address: string): Promise<ResolveResult> {
-    return this.exclusive(sessionId, async () => {
-      const { session } = this.requireCore(sessionId, coreId);
-      try {
-        const resolved = await this.adapter.resolveAddress(session.adapterSession, coreId, address);
-        this.logger.debug("address resolved", { sessionId, coreId, address, resolved });
-        if (resolved.success !== true) {
-          return await this.resolveLoadedProgramMap(sessionId, coreId, address) ?? resolved;
-        }
-        return { ...resolved, resolutionSource: resolved.resolutionSource ?? "ccs" };
-      } catch (error) {
-        return await this.resolveLoadedProgramMap(sessionId, coreId, address)
-          ?? { success: false, address, partial: true, error: toStructuredError(error) };
-      }
-    });
+    return this.exclusive(sessionId, async () => this.resolveAddressUnlocked(sessionId, coreId, address));
   }
 
-  private async resolveLoadedProgramMap(sessionId: string, coreId: CoreId, address: string) {
-    const mapUri = this.loadedPrograms.get(sessionId, coreId)?.mapUri;
-    if (!mapUri) return undefined;
+  private async resolveAddressUnlocked(sessionId: string, coreId: CoreId, address: string): Promise<ResolveResult> {
+    const { session } = this.requireCore(sessionId, coreId);
+    const info = this.loadedPrograms.get(sessionId, coreId);
+    const programmed = this.loadedPrograms.getProgrammed(sessionId, coreId);
+    if (info?.symbolsLoaded && programmed?.symbolsLoaded && info.sha256 !== programmed.sha256) {
+      return { success: false, address, partial: true, error: { code: "TargetImageMismatch",
+        message: "Loaded symbols differ from the last program written to this core" } };
+    }
+    if (this.ccsInstallPath && info) {
+      try {
+        const resolved = await resolveOutAddress(this.ccsInstallPath, info, address);
+        if (resolved) return resolved;
+      } catch (error) {
+        if (error instanceof DebugMcpError && error.code === "TargetImageMismatch") {
+          return { success: false, address, partial: true, error: toStructuredError(error) };
+        }
+        this.logger.debug("OFD source lookup unavailable", { coreId, error: toStructuredError(error) });
+      }
+    }
+    let resolved: ResolveResult;
+    try {
+      resolved = await this.adapter.resolveAddress(session.adapterSession, coreId, address);
+      if (resolved.success) return { ...resolved, resolutionSource: resolved.resolutionSource ?? "ccs" };
+    } catch (error) {
+      resolved = { success: false, address, partial: true, error: toStructuredError(error) };
+    }
+    const mapUri = info?.mapUri;
+    if (!mapUri) return resolved;
     try {
       return await resolveAddressFromMap(mapUri, address);
     } catch (error) {

@@ -247,6 +247,7 @@ function buildRuntime(
     new LoadedProgramRegistry(),
     logger,
     {
+      ccsInstallPath: effectiveInstallPath,
       defaultCcxmlPath: config.ccs.ccxmlPath,
       defaultCoreMap: config.target.coreMap,
       defaultWorkspacePath: workspacePath,

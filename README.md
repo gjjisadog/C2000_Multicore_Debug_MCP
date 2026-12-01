@@ -154,6 +154,21 @@ explicit hardware acceptance with the selected CCS/probe/device combination.
 The implementation uses TI's [DSS Breakpoint API](https://software-dl.ti.com/ccs/esd/documents/scripting_api/ccs_12.8.0/dss/docs/DS_API/com/ti/debug/engine/scripting/Breakpoint.html)
 and [SourceStep API](https://software-dl.ti.com/ccs/esd/documents/scripting_api/ccs_12.8.0/dss/docs/DS_API/com/ti/debug/engine/scripting/SourceStep.html).
 
+## F28P65x ePWM trip capture
+
+Open `debug.manual` and call `c2000_readEpwmTrip` for an already connected core. For example:
+
+```json
+{"sessionId":"<session>","boardId":"<registered board>","coreId":0,"epwm":1,
+ "routes":[{"source":"DCAEVT1","cmpss":3,"comparator":"high"}]}
+```
+
+Use the route declared by your firmware or schematic. Omitting `routes` reads only the ePWM. The tool reads `TZFLG`, `TZOSTFLG`, `TZCBCFLG` and each requested `CMPSSx.COMPSTS` once, using 16-bit C28x word addresses. It returns raw words, named bits, and the matching high/low comparator latch for each supplied route. A failed read preserves successful words and returns `partial: true`. The reads are sequential, leave flags intact, and cannot establish which input tripped first. On the daemon, the session selects the board and an optional `boardId` must match. For a direct runtime omit `boardId` and configure the F28P65x target name.
+
+## Breakpoint and wrapped DLOG hardware acceptance
+
+The [RAM fixture and build instructions](examples/breakpoint-dlog/README.md) exercise an opt-in branch of `acceptance:ccs:mcp`. The CPU1 firmware writes six samples into two four-word channels and publishes a sentinel before entering a known function. The check compares the stopped PC with the independently linked address, verifies the sentinel and unchanged halted CPU2 snapshot, and checks both normalized sample arrays. The JSON report contains the observed stop, snapshots, indices, and values. Physical acceptance requires a connected F28P65x bench and the two dedicated RAM images.
+
 ## Offline waveform analysis and comparison
 
 Open `observability.metrics` on the `agent` surface, or use the `advanced`
@@ -2490,9 +2505,11 @@ The DSS script uses the CCS Scripting APIs shown in TI's installed examples:
 - `debugSession.memory.writeData(Memory.Page.DATA, address, value, typeSize)`
 - `debugSession.expression.evaluate(expression)`
 
-### Address resolution honesty
+### Address resolution and firmware identity
 
-`c2000_resolveAddress` does **not** invent symbol or source mapping. When the adapter has no function/source/line data, the result is `success: false`, `partial: true`, and an `AddressResolveFailed` (or equivalent) error payload. `c2000_resolvePc` still returns `success: true` when the PC value itself was read successfully; partial address-to-source mapping is reported with `partial: true` (and optional error details) without claiming a full symbol resolve.
+`c2000_resolvePc` reads the requested core's PC. `c2000_resolveAddress` takes an explicit C28x word address (prefer `0x...`). With a per-core symbol-bearing `.out` and the C2000 compiler bundled under the configured CCS installation, the server uses TI `ofd2000` to resolve function ranges and DWARF lines. It checks the image SHA-256 before indexing and retains the index for the loaded image's lifetime. Successful stops from stepping or running to a breakpoint also include `sourceLocation` when an image is registered.
+
+Results identify the image path, hash, binding (`program-load` or `symbol-load`), function, word offset, and available file/line. Paths refer to the original build tree. A symbol-only load identifies the operator-selected symbols. Verifying the resident image requires separate target evidence. Conflicting registered program/symbol hashes from symbol-bearing images return `TargetImageMismatch`. Missing tools or debug information allow the existing adapter and linker-map fallbacks. A successful PC read retains the raw PC when source resolution is partial.
 
 ### Reset types
 

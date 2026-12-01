@@ -16,6 +16,7 @@ import type { WorkerShutdownResult } from "./WorkerShutdownResult.js";
 
 export interface BoardWorkerLaunchOptions {
   boardId: string;
+  device?: string;
   probeSerial: string;
   ccxmlPath: string;
   workerInstanceId: string;
@@ -47,7 +48,9 @@ export class BoardWorkerRuntime {
       ...this.config,
       ccs: { ...this.config.ccs, ccxmlPath: this.options.ccxmlPath }
     };
-    this.runtime = await createC2000McpRuntime(workerConfig, {}, {
+    this.runtime = await createC2000McpRuntime(workerConfig, {
+      tripBoard: { boardId: this.options.boardId, device: this.options.device ?? workerConfig.target.name }
+    }, {
       boardId: this.options.boardId,
       probeSerial: this.options.probeSerial,
       workerInstanceId: this.options.workerInstanceId,

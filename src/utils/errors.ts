@@ -216,6 +216,7 @@ export type DebugErrorCode =
   | "DlogValueOutOfRange"
   | "DlogStateInvalid"
   | "DlogSnapshotInconsistent"
+  | "EpwmTripDeviceUnsupported"
   | "EradDeviceUnsupported"
   | "EradOwnershipConflict"
   | "EradResourcesUnavailable"

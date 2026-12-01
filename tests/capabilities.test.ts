@@ -122,6 +122,7 @@ describe("C2000 task-aware capability exposure", () => {
         "c2000_resetCores",
         "c2000_runCores",
         "c2000_getLoadedProgramInfo",
+        "c2000_readEpwmTrip",
         "c2000_resolvePc",
         "c2000_resolveAddress"
       ],

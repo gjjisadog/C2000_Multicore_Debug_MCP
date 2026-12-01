@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.32 - 2026-12-02
+
+- Read F28P65x ePWM trip flags and project-routed CMPSS latch states in one
+  core-scoped capture, preserving the raw words and per-register errors.
+- Resolve stopped C28x word addresses against the loaded core image using TI
+  OFD function ranges and DWARF lines, with image SHA-256 and source offsets.
+- Add an opt-in breakpoint and DLOG hardware acceptance fixture that checks
+  the CPU1 stop address, sentinel, CPU2 isolation and both wrapped channels.
+  Physical board validation is pending.
+
 ## 0.7.31 - 2026-12-01
 
 - Match TI's Eclipse launcher detection when starting DSS and prefer versioned

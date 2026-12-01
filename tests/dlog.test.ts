@@ -1,3 +1,4 @@
+import { checkFixtureDlog } from "../scripts/breakpoint-dlog-acceptance.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -107,6 +108,23 @@ describe("read-only DLOG export", () => {
     expect(capture.channels[1]!.values).toEqual([102, 103, 100, 101]);
     expect(capture.consistency.status).toBe("CONSISTENT");
     fixture.close();
+  });
+
+  it("rejects mock evidence, swapped fixture channels and an unrotated hardware reply", async () => {
+    const fixture = await createFixture();
+    try {
+      const capture = dlogCaptureSchema.parse((await fixture.service.read(request())).capture);
+      const check = (reply: unknown) => checkFixtureDlog(reply, capture.boardId, capture.sessionId);
+      expect(() => check(capture)).toThrow(/HARDWARE_TARGET/);
+      // Synthetic wire reply for exercising the hardware acceptance assertions only.
+      const reply = { ...capture, evidenceClassification: "HARDWARE_TARGET",
+        rawIndices: { ...capture.rawIndices, triggerIndex: 0 },
+        channels: capture.channels.map((channel, i) => ({ ...channel, name: i ? "B" : "A",
+          values: i ? [102, 103, 104, 105] : [2, 3, 4, 5] })) };
+      expect(check(reply).sampleCount).toBe(4);
+      expect(() => check({ ...reply, normalizedOrder: [0, 1, 2, 3] })).toThrow();
+      expect(() => check({ ...reply, channels: [...reply.channels].reverse() })).toThrow();
+    } finally { fixture.close(); }
   });
 
   it("orders pre-trigger, trigger, and post-trigger samples around triggerIndex", async () => {
