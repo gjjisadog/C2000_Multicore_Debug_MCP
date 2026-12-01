@@ -1,14 +1,14 @@
 import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MockDebugAdapter } from "../src/adapters/MockDebugAdapter.js";
 import type { AdapterSession, DebugAdapter } from "../src/adapters/types.js";
 import { DebugSessionManager } from "../src/debug/DebugSessionManager.js";
 import { LoadedProgramRegistry } from "../src/debug/LoadedProgramRegistry.js";
 import type { CoreId } from "../src/debug/types.js";
 import { SessionQueue } from "../src/utils/sessionQueue.js";
-import { DebugMcpError } from "../src/utils/errors.js";
+import { DebugMcpError, toStructuredError } from "../src/utils/errors.js";
 import { Logger } from "../src/utils/logger.js";
 import type { RamOwnershipAction } from "../src/hardware/mapOwnership.js";
 
@@ -1283,6 +1283,55 @@ MEMORY CONFIGURATION
       { coreId: 2, page: "PROGRAM", address: 0x201, typeSize: 16 }
     ]));
     expect(adapter.controlCalls).toEqual([]);
+  });
+
+  test("reads the default CPU2 fault windows in three requests with the same per-word evidence as scalar reads", async () => {
+    const adapter: DebugAdapter = new MockDebugAdapter({
+      expressionValues: { SP: { value: "0x100", type: "register" } }
+    });
+    const unreadable = new DebugMcpError("MemoryReadFailed", "unreadable instruction");
+    const scalar = vi.fn<NonNullable<DebugAdapter["readMemory"]>>(async (_session, _core, page, address) => {
+      if (page === "PROGRAM" && address === 0x200) throw unreadable;
+      return address;
+    });
+    adapter.readMemory = scalar;
+    const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry());
+    const { sessionId } = await manager.createDebugSession({ coreMap });
+    try {
+      await manager.connectCores(sessionId, [0, 2]);
+      const collect = () => manager.collectCpu2FaultEvidence({
+        sessionId, cpu1CoreId: 0, cpu2CoreId: 2, cpu2Pc: { success: true, address: "0x200" }
+      });
+      const baseline = await collect();
+      expect(scalar).toHaveBeenCalledTimes(50);
+      scalar.mockClear();
+      const batch = vi.fn<NonNullable<DebugAdapter["readMemoryBatch"]>>(async (_session, _core, page, reads) =>
+        reads.map(({ address }) => page === "PROGRAM" && address === 0x200
+          ? { error: toStructuredError(unreadable) }
+          : { value: address }));
+      adapter.readMemoryBatch = batch;
+      const result = await collect();
+      expect(result).toEqual(baseline);
+      expect(result.stack.complete).toBe(true);
+      expect(result.illegalInstructionRegion.words.filter(word => !word.success)).toMatchObject([{ address: 0x200 }]);
+      expect(batch.mock.calls.map(([, core, page, reads]) => [core, page, reads.length])).toEqual([
+        [2, "DATA", 32], [2, "PROGRAM", 17]
+      ]);
+      expect(batch.mock.calls.flatMap(([, , , reads]) => reads).every(read => read.typeSize === 16)).toBe(true);
+      expect(scalar.mock.calls).toEqual([[expect.anything(), 2, "DATA", 0x110, 16]]);
+
+      batch.mockClear().mockRejectedValueOnce(new DebugMcpError("DssTransportFailed", "lost response"));
+      scalar.mockClear();
+      const lost = await collect();
+      expect(lost.stack.words.slice(0, 32)).toEqual(Array.from({ length: 32 }, (_, index) =>
+        expect.objectContaining({ address: 0xf0 + index, success: false, error: expect.objectContaining({ code: "DssTransportFailed" }) })));
+      expect(lost.stack.words[32]).toMatchObject({ address: 0x110, success: true });
+      expect(lost.illegalInstructionRegion).toEqual(baseline.illegalInstructionRegion);
+      expect(batch).toHaveBeenCalledTimes(2);
+      expect(scalar).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.closeDebugSession(sessionId);
+    }
   });
 
   test("keeps an invalid reset-evidence core override best effort", async () => {

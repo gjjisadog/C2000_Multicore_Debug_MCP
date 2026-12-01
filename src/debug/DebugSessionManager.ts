@@ -2,7 +2,7 @@ import path from "node:path";
 import { debugControlRequestSchema, debugControlResultSchema, type DebugControlRequest } from "./DebugControlSchemas.js";
 import { randomUUID } from "node:crypto";
 import { access, readFile, stat } from "node:fs/promises";
-import type { AdapterSession, DebugAdapter, MemoryReadResult } from "../adapters/types.js";
+import type { AdapterSession, DebugAdapter, MemoryReadRequest, MemoryReadResult } from "../adapters/types.js";
 import type {
   BatchItemResult,
   CoreConfig,
@@ -1819,6 +1819,38 @@ export class DebugSessionManager {
     );
   }
 
+  private async readMemoryRequests(
+    session: AdapterSession,
+    coreId: CoreId,
+    page: string,
+    reads: MemoryReadRequest[],
+    timeoutMs?: number,
+    options?: { diagnostics?: "full" | "errors-only" }
+  ): Promise<MemoryReadResult[]> {
+    const readBatch = this.adapter.readMemoryBatch?.bind(this.adapter);
+    const batchSize = readBatch ? 32 : 1;
+    const results: MemoryReadResult[] = [];
+    for (let offset = 0; offset < reads.length; offset += batchSize) {
+      const batch = reads.slice(offset, offset + batchSize);
+      try {
+        if (readBatch && batch.length > 1) {
+          const readings = await readBatch(session, coreId, page, batch, timeoutMs, options);
+          for (let i = 0; i < batch.length; i++) {
+            results.push(readings[i] ?? { error: { code: "MemoryReadFailed", message: "Memory batch omitted this read" } });
+          }
+        } else {
+          const { address, typeSize } = batch[0]!;
+          results.push({ value: await this.adapter.readMemory!(session, coreId, page, address, typeSize) });
+        }
+      } catch (error) {
+        // A register may change on read, so never replay a failed batch.
+        const failure = toStructuredError(error);
+        results.push(...batch.map(() => ({ error: failure })));
+      }
+    }
+    return results;
+  }
+
   private async evaluateManyUnlocked(
     sessionId: string,
     coreId: CoreId,
@@ -1830,34 +1862,20 @@ export class DebugSessionManager {
     const uniqueExpressions = [...new Set(expressions)];
     const results = new Map<string, EvaluateResult>();
     const evaluatorExpressions: string[] = [];
-    const readMemory = this.adapter.readMemory?.bind(this.adapter);
-    const readMemoryBatch = this.adapter.readMemoryBatch?.bind(this.adapter);
     const memoryExpressions: Array<{ expression: string; request: RawMemoryExpression }> = [];
     for (const expression of uniqueExpressions) {
       const rawMemory = parseRawMemoryExpression(expression);
-      if (rawMemory && readMemory) {
+      if (rawMemory && this.adapter.readMemory) {
         memoryExpressions.push({ expression, request: rawMemory });
       } else {
         evaluatorExpressions.push(expression);
       }
     }
-    const batchSize = readMemoryBatch ? 32 : 1;
-    for (let offset = 0; offset < memoryExpressions.length; offset += batchSize) {
-      const batch = memoryExpressions.slice(offset, offset + batchSize);
-      const { address, typeSize } = batch[0]!.request;
-      let readings: MemoryReadResult[];
-      try {
-        readings = batch.length > 1 && readMemoryBatch
-          ? await readMemoryBatch(session.adapterSession, coreId, "DATA",
-            batch.map(({ request }) => ({ address: request.address, typeSize: request.typeSize })), timeoutMs, options)
-          : [{ value: await readMemory!(session.adapterSession, coreId, "DATA", address, typeSize) }];
-      } catch (error) {
-        const failure = toStructuredError(error);
-        // Some registers change on read, so a lost response cannot be replayed.
-        readings = batch.map(() => ({ error: failure }));
-      }
-      for (const [index, { expression, request }] of batch.entries()) {
-        const reading = readings[index] ?? { error: { code: "MemoryReadFailed", message: "Memory batch omitted this read" } };
+    if (memoryExpressions.length > 0) {
+      const reads = memoryExpressions.map(({ request: { address, typeSize } }) => ({ address, typeSize }));
+      const readings = await this.readMemoryRequests(session.adapterSession, coreId, "DATA", reads, timeoutMs, options);
+      for (const [index, { expression, request }] of memoryExpressions.entries()) {
+        const reading = readings[index]!;
         if ("error" in reading) {
           results.set(expression, { expression, success: false, error: reading.error });
           this.logger.warn("raw memory expression read failed", { sessionId, coreId, expression, error: reading.error });
@@ -2324,35 +2342,22 @@ export class DebugSessionManager {
     }
     const startAddress = Math.max(0, options.centerAddress - options.beforeWords);
     const endAddress = Math.min(Number.MAX_SAFE_INTEGER, options.centerAddress + options.afterWords);
-    const words: Cpu2FaultEvidence["stack"]["words"] = [];
-    for (let address = startAddress; address <= endAddress; address += 1) {
-      try {
-        const value = await this.adapter.readMemory(
-          session.adapterSession,
-          options.coreId,
-          options.page,
-          address,
-          options.typeSize
-        );
-        if (!Number.isFinite(value)) {
-          throw new DebugMcpError("MemoryReadFailed", "Diagnostic memory read returned a non-numeric value", {
-            coreId: options.coreId,
-            page: options.page,
-            address,
-            typeSize: options.typeSize,
-            value
-          });
-        }
-        words.push({ address, addressHex: formatDiagnosticAddress(address), success: true, value });
-      } catch (error) {
-        words.push({
-          address,
-          addressHex: formatDiagnosticAddress(address),
-          success: false,
-          error: toStructuredError(error)
-        });
+    const reads = Array.from({ length: endAddress - startAddress + 1 }, (_, index) => ({
+      address: startAddress + index, typeSize: options.typeSize
+    }));
+    const readings = await this.readMemoryRequests(session.adapterSession, options.coreId, options.page, reads);
+    const words = readings.map((reading, index) => {
+      const { address, typeSize } = reads[index]!;
+      const addressHex = formatDiagnosticAddress(address);
+      if ("error" in reading) return { address, addressHex, success: false, error: reading.error };
+      if (!Number.isFinite(reading.value)) {
+        return { address, addressHex, success: false, error: {
+          code: "MemoryReadFailed", message: "Diagnostic memory read returned a non-numeric value",
+          details: { coreId: options.coreId, page: options.page, address, typeSize, value: reading.value }
+        } };
       }
-    }
+      return { address, addressHex, success: true, value: reading.value };
+    });
     const complete = words.length > 0 && words.every(word => word.success);
     return {
       ...base,
