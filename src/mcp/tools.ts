@@ -2,7 +2,9 @@ import { epwmTripSchema } from "../hardware/epwmTrip.js";
 import { analyzeWaveformSchema, compareWaveformsSchema, exportWaveformReportSchema } from "../analytics/WaveformSchemas.js";
 import { addBreakpointSchema, listBreakpointsSchema, removeBreakpointSchema, stepCoreSchema, runToBreakpointSchema } from "./toolSchemas.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import type { z } from "zod";
@@ -588,14 +590,36 @@ export function registerC2000Tools(
         inputSchema: objectShape(definition.schema),
         annotations: definition.annotations
       },
-      async (input: any) => {
+      async (input: any, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => {
         let result: Record<string, unknown>;
+        let progressTimer: ReturnType<typeof setInterval> | undefined;
         try {
           controller.assertToolVisible(definition.name);
           await validateToolPaths(input, filesystem);
+          const progressToken = extra?._meta?.progressToken;
+          if (progressToken !== undefined &&
+              (definition.targetEffect === "program-load" || definition.targetEffect === "launch-workflow")) {
+            const startedAt = performance.now();
+            const sendProgress = () => {
+              if (extra.signal.aborted) return;
+              void extra.sendNotification({
+                method: "notifications/progress",
+                params: {
+                  progressToken,
+                  progress: Math.floor(performance.now() - startedAt),
+                  message: `${definition.title} is in progress`
+                }
+              }).catch(() => undefined);
+            };
+            sendProgress();
+            progressTimer = setInterval(sendProgress, 5_000);
+            progressTimer.unref();
+          }
           result = await invokeRegisteredDefinition(definition, input, invoker, controller, runtime);
         } catch (error) {
           result = failedInvocation(error, getInputSessionId(input));
+        } finally {
+          clearInterval(progressTimer);
         }
         return {
           content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -490,6 +490,39 @@ describe("C2000 task-aware capability exposure", () => {
     } finally {
       await client.close().catch(() => undefined);
       await disposeHarness(harness);
+    }
+  });
+
+  test("reports progress while a program load is waiting for its result", async () => {
+    vi.useFakeTimers();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = new McpServer({ name: "c2000-load-test", version: "test" });
+    const client = new Client({ name: "c2000-load-test-client", version: "test" });
+    let startLoad!: () => void;
+    let finishLoad!: (result: Record<string, unknown>) => void;
+    const started = new Promise<void>(resolve => { startLoad = resolve; });
+    const load = new Promise<Record<string, unknown>>(resolve => { finishLoad = resolve; });
+    const registration = registerC2000Tools(server, { invokeTool: () => { startLoad(); return load; } }, {}, "full", undefined,
+      undefined, undefined, "advanced");
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const onprogress = vi.fn();
+      const result = client.callTool({ name: "c2000_loadProgram", arguments: { sessionId: "dbg-test", coreId: 0, programUri: "firmware.out" } },
+        undefined, { timeout: 6_000, resetTimeoutOnProgress: true, onprogress });
+      await Promise.race([started, result]);
+      await vi.advanceTimersByTimeAsync(10_100);
+      expect(onprogress).toHaveBeenCalledTimes(3);
+      finishLoad({ success: true, loaded: true });
+      await expect(result).resolves.toMatchObject({ structuredContent: { success: true, loaded: true } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onprogress).toHaveBeenCalledTimes(3);
+    } finally {
+      finishLoad({ success: false });
+      registration.dispose();
+      await client.close();
+      await server.close();
+      vi.useRealTimers();
     }
   });
 });

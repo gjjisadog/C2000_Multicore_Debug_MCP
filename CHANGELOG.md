@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.33 - 2026-12-02
+
+- Reuse successful `if-changed` preflight matches to avoid repeated artifact
+  reads and prevent a skipped item from becoming an unchecked target write.
+- Send MCP progress notifications during long program and launch requests
+  when the client asks for progress.
+- Document stripped C28x executables, JTAG clock comparisons and client
+  timeouts for Flash programming.
+
 ## 0.7.32 - 2026-12-02
 
 - Read F28P65x ePWM trip flags and project-routed CMPSS latch states in one

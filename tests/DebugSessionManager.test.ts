@@ -513,6 +513,34 @@ describe("DebugSessionManager", () => {
     expect((await manager.loadPrograms(sessionId, [request])).results[0]).toMatchObject({ success: true, loaded: true });
   });
 
+  test("a file changed during batch connectivity checks cannot turn a preflight skip into a write", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "c2000-preflight-skip-"));
+    const cpu1Out = path.join(root, "cpu1.out");
+    const cpu2Out = path.join(root, "cpu2.out");
+    await writeFile(cpu1Out, "old");
+    await writeFile(cpu2Out, "cpu2");
+    const adapter = new MockDebugAdapter();
+    const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry());
+    const { sessionId } = await manager.createDebugSession({ sessionName: "preflight-skip", coreMap });
+    await manager.connectTarget(sessionId, 0);
+    await manager.connectTarget(sessionId, 2);
+    await manager.loadPrograms(sessionId, [{ coreId: 0, programUri: cpu1Out }]);
+    await manager.disconnectTarget(sessionId, 0);
+
+    const getState = adapter.getState.bind(adapter);
+    vi.spyOn(adapter, "getState").mockImplementation(async (session, coreId) => {
+      if (coreId === 2) await writeFile(cpu1Out, "new");
+      return getState(session, coreId);
+    });
+    const load = vi.spyOn(adapter, "loadProgram");
+    const cpu1 = { coreId: 0, programUri: cpu1Out, loadPolicy: "if-changed" } as const;
+    const result = await manager.loadPrograms(sessionId, [cpu1,
+      { coreId: 2, programUri: cpu2Out, ramOwnershipPolicy: "skip" }]);
+    expect(result.results[0]).toMatchObject({ success: true, skipped: true });
+    expect(load.mock.calls.map(([, coreId]) => coreId)).toEqual([2]);
+    await expect(manager.loadPrograms(sessionId, [cpu1])).rejects.toMatchObject({ code: "CoreNotConnected" });
+  });
+
   test("registry verification is explicit and never claims to verify target Flash", async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-mcp-registry-verify-"));
     const cpu1Out = path.join(tempDir, "cpu1.out");

@@ -1890,6 +1890,45 @@ contract before choosing a physical CPU2 run mode.
 Program-load preflight rejects CPU1/CPU2 Flash bank overlap when it can
 establish the conflict from map or bank evidence in the current session.
 
+For repeated loads within the same MCP session, set `loadPolicy: "if-changed"`.
+MCP compares the current file's SHA-256 and load parameters with the last
+successful program load. A match returns `loaded: false, skipped: true`
+without calling CCS. This is session registry evidence. For paired Flash
+across sessions or when the board may have changed externally, use the
+manifest-backed `flashIfChanged` workflow.
+
+To reduce the host image size while retaining the C28x executable format, use
+the TI compiler's `strip2000` on a separate copy:
+
+```sh
+strip2000 -p -o=cpu1.flash.out cpu1.out
+```
+
+Pass `cpu1.flash.out` as `programUri` and the original linker map as `mapUri`
+when using the stripped image. For source debugging, call `c2000_loadSymbols`
+with the original `cpu1.out` from the same build. If a workflow uses a
+resident-image manifest or an expected SHA-256, generate its evidence for
+the image passed to the programmer. Use `loadTimingMs.preparation` and
+`loadTimingMs.adapterLoad` to compare the original and stripped images on the
+same board and CCS configuration. The preparation timer covers session
+refresh and ownership setup. The adapter load timer covers the DSS call to
+CCS, including programming and any verification performed within that call.
+
+For XDS2xx timing comparisons, save a separate `.ccxml` in CCS and change
+**The JTAG TCLK Frequency (MHz)** in its Advanced tab. Run **Test Connection**
+with each setting, then compare programming times with the same image and
+verification settings. A frequency offered by the connection editor is not
+a measurement of the active probe clock.
+
+For clients that request MCP progress, load and launch calls emit a notification
+every five seconds while waiting for a result. The progress value is elapsed
+milliseconds. With the TypeScript MCP SDK, pass `onprogress`,
+`resetTimeoutOnProgress: true`, and a `maxTotalTimeout` that covers the
+configured programming workflow. Clients with a fixed deadline need a longer
+request timeout or a supported durable test plan via `c2000_submitTestPlan`.
+The bundled DSH configuration sets `toolCallTimeoutMs: 600000`.
+After a client deadline, wait for board or job status before retrying a write.
+
 For example, program one CPU1 binary starting at word address `0x80000`
 by calling `c2000_loadProgram`:
 

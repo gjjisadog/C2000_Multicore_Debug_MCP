@@ -1604,7 +1604,8 @@ export class DebugSessionManager {
       if (programs.some(program => program.coreId === F28P65X_CPU2_CORE_ID && program.loadPolicy !== "verify-mcp-registry" && program.loadPolicy !== "verify-only")) {
         this.assertFlashLoadSessionAvailable(sessionId, F28P65X_CPU2_CORE_ID);
       }
-      const unsafeFlashReloads = await this.findUnsafeFlashReloads(sessionId, programs);
+      const targetLoads = await this.programsForTargetLoad(sessionId, programs);
+      const unsafeFlashReloads = await this.findUnsafeFlashReloads(sessionId, targetLoads);
       if (unsafeFlashReloads.length > 0) {
         throw new DebugMcpError(
           "DestructiveFlashReloadBlocked",
@@ -1617,17 +1618,22 @@ export class DebugSessionManager {
           }
         );
       }
-      const targetLoads = await this.programsForTargetLoad(sessionId, programs);
       await this.assertDisjointFlashBanks(sessionId, targetLoads);
       await this.assertProgramLoadConnectivity(sessionId, targetLoads);
       const results: BatchItemResult[] = [];
+      const checkedForTargetLoad = new Set(targetLoads);
       for (const program of programs) {
         try {
           const normalizedUri = this.normalizeArtifactUri(program.programUri);
-          const existing = this.loadedPrograms.get(sessionId, program.coreId);
-          const metadata = await fileMetadata(normalizedUri);
-          const unchanged = matchesLoadedProgram(program, normalizedUri, metadata, existing);
           const registryVerification = program.loadPolicy === "verify-mcp-registry" || program.loadPolicy === "verify-only";
+          // Reuse a preflight skip. A host file change must never turn that skip
+          // into a write on a core omitted from the target preflight.
+          let unchanged = !checkedForTargetLoad.has(program);
+          if (registryVerification || !unchanged) {
+            const existing = this.loadedPrograms.get(sessionId, program.coreId);
+            const metadata = await fileMetadata(normalizedUri);
+            unchanged = matchesLoadedProgram(program, normalizedUri, metadata, existing);
+          }
           if (registryVerification || (program.loadPolicy === "if-changed" && unchanged)) {
             results.push({
               coreId: program.coreId,
@@ -1761,30 +1767,25 @@ export class DebugSessionManager {
    */
   private async programsForTargetLoad(sessionId: string, programs: LoadProgramRequest[]): Promise<LoadProgramRequest[]> {
     const targetLoads: LoadProgramRequest[] = [];
+    const potentialWriteCores = new Set<CoreId>();
     for (const program of programs) {
       if (program.loadPolicy === "verify-mcp-registry" || program.loadPolicy === "verify-only") {
         continue;
       }
-      if (program.loadPolicy !== "if-changed") {
-        targetLoads.push(program);
-        continue;
-      }
-      try {
-        const normalizedUri = this.normalizeArtifactUri(program.programUri);
-        const existing = this.loadedPrograms.get(sessionId, program.coreId);
-        if (!existing || existing.programUri !== normalizedUri) {
-          targetLoads.push(program);
-          continue;
+      if (program.loadPolicy === "if-changed" && !potentialWriteCores.has(program.coreId)) {
+        try {
+          const normalizedUri = this.normalizeArtifactUri(program.programUri);
+          const existing = this.loadedPrograms.get(sessionId, program.coreId);
+          if (existing?.programUri === normalizedUri &&
+              matchesLoadedProgram(program, normalizedUri, await fileMetadata(normalizedUri), existing)) {
+            continue;
+          }
+        } catch {
+          // Let the per-item path report the host artifact error.
         }
-        const metadata = await fileMetadata(normalizedUri);
-        if (!matchesLoadedProgram(program, normalizedUri, metadata, existing)) {
-          targetLoads.push(program);
-        }
-      } catch {
-        // Let the normal per-item path report the host artifact error, but
-        // stay conservative if the item might still reach the adapter.
-        targetLoads.push(program);
       }
+      targetLoads.push(program);
+      potentialWriteCores.add(program.coreId);
     }
     return targetLoads;
   }
