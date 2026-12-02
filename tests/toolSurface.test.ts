@@ -34,11 +34,11 @@ describe("MCP tool surface profiles", () => {
     expect(definitionsForSurfaceProfile("advanced").every(tool => tool.exposure !== "compatibility")).toBe(true);
   });
 
-  test("exposes the shared CCS view through manual debug on the agent surface", () => {
-    expect(names("safe", "agent")).not.toContain("c2000_openCcsView");
+  test.each(["c2000_openCcsView", "c2000_openWatchView"])("exposes %s through manual debug on the agent surface", name => {
+    expect(names("safe", "agent")).not.toContain(name);
     expect(getToolExposureSummary("safe", "agent", ["debug.manual"]).registered)
-      .toContainEqual(expect.objectContaining({ name: "c2000_openCcsView", inputScope: "session", effects: ["host-write"] }));
-    expect(names("readonly", "advanced")).not.toContain("c2000_openCcsView");
+      .toContainEqual(expect.objectContaining({ name, inputScope: "session", effects: ["host-write"] }));
+    expect(names("readonly", "advanced")).not.toContain(name);
   });
 
   test("improvement governance tools are advanced-only and never part of the agent budget", () => {
@@ -302,8 +302,8 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 107,
-      advancedOnlyCount: 105,
+      hiddenBySurfaceCount: 108,
+      advancedOnlyCount: 106,
       compatibilityOnlyCount: 2,
       hiddenAliases: ["c2000_continue", "c2000_pause"]
     }));
@@ -318,7 +318,7 @@ describe("MCP tool surface profiles", () => {
     expect(guide.surface).toBe("agent");
     expect(guide.aliases).toEqual([]);
     expect(guide.hiddenAliases).toEqual(["c2000_continue", "c2000_pause"]);
-    expect(guide.advancedOnly).toBe(105);
+    expect(guide.advancedOnly).toBe(106);
     expect(guide.compatibilityOnly).toBe(2);
   });
 
@@ -341,14 +341,14 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 107,
-      advancedOnlyCount: 105,
+      hiddenBySurfaceCount: 108,
+      advancedOnlyCount: 106,
       compatibilityOnlyCount: 2,
       counts: expect.objectContaining({
         registered: MAX_AGENT_TOOL_COUNT,
         hiddenBySafety: 8,
-        hiddenBySurface: 107,
-        advancedOnly: 105,
+        hiddenBySurface: 108,
+        advancedOnly: 106,
         compatibilityOnly: 2
       }),
       hiddenAliases: ["c2000_continue", "c2000_pause"]
@@ -426,8 +426,8 @@ describe("MCP tool surface profiles", () => {
     expect(safeAgent.count).toBe(MAX_AGENT_TOOL_COUNT);
     expect(safeAgent.bytes).toBeLessThan(safeAdvanced.bytes);
     expect(safeAdvanced.bytes).toBeLessThan(safeCompatibility.bytes);
-    expect(safeCompatibility.count).toBe(141);
-    expect(fullCompatibility.count).toBe(149);
+    expect(safeCompatibility.count).toBe(142);
+    expect(fullCompatibility.count).toBe(150);
     expect(fullCompatibility.bytes).toBeGreaterThan(safeCompatibility.bytes);
   });
 

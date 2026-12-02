@@ -2475,6 +2475,31 @@ C2000_ALLOW_EXISTING_DEBUG_PROCESSES=1
 
 ## Open a CCS view for an MCP debug session
 
+### Watch registers and variables in the Codex or DSH sidebar
+
+In an interactive session, open the `debug.manual` capability and call
+`c2000_openWatchView` with the existing `sessionId` and up to 32 exact
+expressions. For example, pass `expressions: ["speedFeedback"]` for a firmware
+that defines that symbol. The program counter (PC) is included for every core.
+
+Open the returned **complete URL** in the Codex in-app browser. In DSH Web,
+open **Browser** in the right sidebar and paste the same URL, or select
+**In-App Sidebar** as the chat link preference and click the link. The DSH
+bundle enables the shipped sidebar browser when its Web profile patch is applied.
+Both browsers must be on the board worker's machine to reach its loopback URL.
+
+Open the watch before capturing. Ask the agent to read the selected variables
+or register expressions with `c2000_evaluateMany` on the intended core, or
+read PC with `c2000_resolvePc`. Step and breakpoint captures also update the
+view. For periodic variable readings, start a bounded
+`c2000_startVariableStream` for the same symbols and core. Each row shows the
+last observed value or error and its sample time. Refreshing the page only
+reads the session cache. Both clients can view the same link concurrently.
+Calling the tool again with a new list updates both views. Closing the debug
+session stops the viewer and invalidates its link.
+
+### Open the native CCS window
+
 MCP can open a desktop CCS window on its existing DSS session on the board
 worker's host. Configure `ccs.installPath` for the installed CCS version. Theia
 uses TI's Cloud Agent attach interface. Eclipse-based CCS, such as CCS 12.x, uses

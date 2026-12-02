@@ -514,6 +514,11 @@ export const sessionSchema = z.object({
   sessionId: z.string().min(1)
 });
 
+export const openWatchViewSchema = sessionSchema.extend({
+  expressions: z.array(z.string().min(1).max(512)).max(32).optional()
+    .describe("Exact register or variable expressions to display alongside PC. Omit to preserve the current list.")
+});
+
 export const multicoreSnapshotSchema = z.object({
   sessionId: z.string().min(1),
   coreIds: z.array(z.number().int()).min(1).optional()

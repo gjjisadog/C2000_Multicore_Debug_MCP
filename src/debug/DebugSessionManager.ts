@@ -35,6 +35,7 @@ import type {
   TargetStateName
 } from "./types.js";
 import { defaultF28P65xCoreMap } from "./types.js";
+import { DebugWatchView } from "../observability/DebugWatchView.js";
 import { CoreSession } from "./CoreSession.js";
 import { LoadedProgramRegistry } from "./LoadedProgramRegistry.js";
 import { fileMetadata } from "../utils/fileHash.js";
@@ -98,6 +99,7 @@ interface LogicalDebugSession {
     openedAt: string;
     prepared?: boolean;
   };
+  watchView?: DebugWatchView;
   adapterDisposed?: boolean;
   probeLease?: DebugProbeLease;
 }
@@ -268,6 +270,19 @@ export class DebugSessionManager {
     };
   }
 
+  async openWatchView(sessionId: string, expressions?: string[]) {
+    return this.exclusive(sessionId, async () => {
+      const session = this.requireSession(sessionId);
+      if (session.activity.closing || session.adapterDisposed) {
+        throw new DebugMcpError("SessionClosing", "The debug session is closing", { sessionId });
+      }
+      const view = session.watchView ?? new DebugWatchView(sessionId, this.adapter.name, session.cores);
+      const url = await view.open(expressions);
+      session.watchView = view;
+      return { sessionId, url };
+    });
+  }
+
   async openCcsView(sessionId: string) {
     return this.exclusive(sessionId, async () => {
       const session = this.requireSession(sessionId);
@@ -290,6 +305,8 @@ export class DebugSessionManager {
       const startedAtMs = Date.now();
       const session = this.requireSession(sessionId);
       session.activity.closing = true;
+      session.watchView?.close();
+      session.watchView = undefined;
       this.cancelIdleAutoClose(session);
       let adapterDisposeError: unknown;
       let probeLeaseReleaseError: unknown;
@@ -476,6 +493,7 @@ export class DebugSessionManager {
       core.connected = false;
       core.active = false;
       core.state = "Disconnected";
+      session.watchView?.clear(coreId);
       this.logger.info("core disconnected", { sessionId, coreId, coreName: core.coreName });
       // A firmware-owned CPU2 handoff can leave the core in reset/wait-boot;
       // querying DSS again after disconnect is unnecessary and may surface
@@ -525,7 +543,11 @@ export class DebugSessionManager {
           result.hitVerification !== (result.breakpointHit === null ? "unavailable" : result.breakpointHit ? "pc-match" : "pc-mismatch")) {
         throw new DebugMcpError("DebugControlIncomplete", "Adapter breakpoint verification is inconsistent");
       }
-      if ("state" in result) { core.state = result.state; core.pc = result.pc; }
+      if ("state" in result) {
+        core.state = result.state;
+        core.pc = result.pc;
+        session.watchView?.capture(coreId, [...result.results, { expression: "PC", success: true, value: result.pc }]);
+      }
       const sourceLocation = "pc" in result && this.loadedPrograms.get(sessionId, coreId)
         ? await this.resolveAddressUnlocked(sessionId, coreId, result.pc) : undefined;
       return { ...result, ...(sourceLocation && { sourceLocation }), sessionId, coreId, coreName: core.coreName, adapterSessionId: session.adapterSession.adapterSessionId };
@@ -646,6 +668,7 @@ export class DebugSessionManager {
 
   private async resetCoreUnlocked(sessionId: string, coreId: CoreId, resetType: ResetType = "default"): Promise<ResetTargetState> {
     const { session, core } = this.requireCore(sessionId, coreId);
+    session.watchView?.clear(resetType === "system" || resetType === "default" ? undefined : coreId);
     // Even a failed asynchronous reset may have changed the target PC.
     if (resetType === "system" || resetType === "default") {
       // System/default reset can affect peers, including disconnected CPU2.
@@ -690,9 +713,15 @@ export class DebugSessionManager {
   /** Read PC only when a caller explicitly asks for PC evidence. */
   private async readPcUnlocked(sessionId: string, coreId: CoreId): Promise<string> {
     const { session, core } = this.requireCore(sessionId, coreId);
-    const pc = await this.adapter.readPc(session.adapterSession, coreId);
-    core.pc = pc;
-    return pc;
+    try {
+      const pc = await this.adapter.readPc(session.adapterSession, coreId);
+      core.pc = pc;
+      session.watchView?.capture(coreId, [{ expression: "PC", success: true, value: pc }]);
+      return pc;
+    } catch (error) {
+      session.watchView?.capture(coreId, [{ expression: "PC", success: false, error: toStructuredError(error) }]);
+      throw error;
+    }
   }
 
   async loadProgram(sessionId: string, coreId: CoreId, programUri: string): Promise<LoadedProgramInfo> {
@@ -717,6 +746,7 @@ export class DebugSessionManager {
         });
       }
       try {
+        session.watchView?.clear(coreId);
         await this.adapter.loadSymbols(session.adapterSession, coreId, normalizedUri);
       } catch (error) {
         throw new DebugMcpError("ProgramLoadFailed", `Symbol-only load failed for core ${coreId}`, {
@@ -840,6 +870,7 @@ export class DebugSessionManager {
       const loadOptions = limitFlashErase || binaryLoadAddress !== undefined ? { binaryLoadAddress, limitFlashErase } : undefined;
       // Once a write is attempted, only a new success can justify skipping a future write.
       this.loadedPrograms.invalidateLatest(sessionId, coreId);
+      session.watchView?.clear(coreId);
       adapterLoadStartedAt = performance.now();
       const loaded = await this.adapter.loadProgram(session.adapterSession, coreId, normalizedUri, loadOptions);
       adapterLoadMs = performance.now() - adapterLoadStartedAt;
@@ -921,6 +952,7 @@ export class DebugSessionManager {
     if (refreshedAdapterSession.adapterSessionId === previousAdapterSession.adapterSessionId) {
       return;
     }
+    session.watchView?.clear();
     session.adapterSession = refreshedAdapterSession;
     for (const candidate of session.cores.values()) {
       candidate.connected = false;
@@ -1951,7 +1983,7 @@ export class DebugSessionManager {
         this.logger.warn("expression evaluation failed", { sessionId, coreId, expression, error: structured });
       }
     }
-    return uniqueExpressions.map(expression => results.get(expression) ?? {
+    const ordered = uniqueExpressions.map(expression => results.get(expression) ?? {
       expression,
       success: false,
       error: {
@@ -1960,6 +1992,8 @@ export class DebugSessionManager {
         details: { sessionId, coreId, expression }
       }
     });
+    session.watchView?.capture(coreId, ordered);
+    return ordered;
   }
 
   async assignExpression(

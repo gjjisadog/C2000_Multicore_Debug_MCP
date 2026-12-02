@@ -174,7 +174,8 @@ export class BoardWorkerSupervisor {
   }
 
   async invokeBoard(boardId: string, toolName: string, input: unknown, timeoutMs?: number): Promise<Record<string, unknown>> {
-    await this.lowPriorityPreemptor?.(boardId, toolName);
+    // Opening the passive viewer must preserve the stream it will display.
+    if (toolName !== "c2000_openWatchView") await this.lowPriorityPreemptor?.(boardId, toolName);
     return this.invokeBoardInternal(boardId, toolName, input, timeoutMs);
   }
 

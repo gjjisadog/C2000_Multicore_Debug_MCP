@@ -1,3 +1,5 @@
+- id: ui-sidebar-browser
+  disabled: false
 - insert:
     - id: mcp-c2000
       name: '@deepseek-ai/dsh-mcp-client'

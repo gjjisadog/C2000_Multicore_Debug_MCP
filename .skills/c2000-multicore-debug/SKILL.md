@@ -248,6 +248,7 @@ Route specialized work through a capability session instead of switching to
 `full` compatibility:
 
 - Manual per-core connect/run/halt/reset → `debug.manual`.
+- For a Codex or DSH sidebar watch, open `debug.manual`, call `c2000_openWatchView` on the interactive session with the requested expressions, and open the complete URL in Codex's in-app browser or present it for DSH's right-sidebar Browser. Read the requested values on the intended core; the page only displays observations. Use `observability.variables` for bounded periodic sampling.
 - Manual program or resident-image symbol loading → `debug.program`.
 - Generic expression waits → `debug.wait`.
 - Bounded variable monitoring → `observability.variables`.

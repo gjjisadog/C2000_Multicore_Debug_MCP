@@ -22,6 +22,34 @@ afterEach(async () => {
 });
 
 describe("board worker supervisor", () => {
+  test("opening a sidebar watch leaves the running variable stream in place", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "c2000-watch-stream-"));
+    directories.push(directory);
+    const store = await SqliteStore.open(path.join(directory, "state.sqlite"));
+    const events = new EventRepository(store);
+    const registry = new BoardRegistry(new BoardRepository(store), events, store, new LeaseRepository(store));
+    registry.register({ boardId: "board-a", probeSerial: "A", device: "F28P65x", ccxmlPath: "a.ccxml", tags: [] });
+    const supervisor = new BoardWorkerSupervisor({
+      config: configFor(directory), daemonInstanceId: "daemon-test", registry,
+      workers: new WorkerRepository(store), events, factory: options => new FakeWorker(options, false)
+    });
+    const preempted: string[] = [];
+    supervisor.setLowPriorityPreemptor(async (_boardId, tool) => { preempted.push(tool); });
+    try {
+      const worker = await supervisor.startBoard("board-a");
+      const lease = registry.leases.acquire({
+        boardId: "board-a", ownerJobId: "session", workerInstanceId: worker.workerInstanceId, ttlMs: 30_000
+      });
+      const input = { sessionId: "session", __leaseContext: lease.context };
+      await supervisor.invokeBoard("board-a", "c2000_openWatchView", input);
+      await supervisor.invokeBoard("board-a", "c2000_pause", { ...input, coreId: 0 });
+      expect(preempted).toEqual(["c2000_pause"]);
+    } finally {
+      await supervisor.stopAll();
+      store.close();
+    }
+  });
+
   test("keeps the daemon startup available when a persisted board CCXML is missing", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "c2000-worker-missing-ccxml-"));
     directories.push(directory);

@@ -101,6 +101,7 @@ import {
   runReloadAndDiagnoseSchema,
   sessionCoreSchema,
   sessionSchema,
+  openWatchViewSchema,
   serverHealthSchema,
   toolContractsSchema,
   submitMultiBoardIpcAcceptanceSchema,
@@ -1116,6 +1117,15 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
     async getSessionTopology(input: z.infer<typeof sessionSchema>) {
       try {
         return ok(await manager.getSessionTopology(input.sessionId));
+      } catch (error) {
+        return fail(error, { sessionId: input.sessionId });
+      }
+    },
+
+    async openWatchView(input: z.infer<typeof openWatchViewSchema>) {
+      try {
+        const { sessionId, expressions } = openWatchViewSchema.parse(input);
+        return ok(await manager.openWatchView(sessionId, expressions));
       } catch (error) {
         return fail(error, { sessionId: input.sessionId });
       }
