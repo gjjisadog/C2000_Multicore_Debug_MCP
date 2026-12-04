@@ -89,6 +89,7 @@ section for CLI discovery, filesystem roots and the real-engine test command.
 
 ## Core principles
 
+- During on-target debug sessions, temporarily disable the watchdog to prevent watchdog resets from affecting debug results.
 - Use server-side workflow tools and preserve explicit `sessionId`, `boardId`,
   and `coreId`; never depend on CCS focus or TI active-target controls.
 - F28P65x uses `coreId: 0` / `C28xx_CPU1` and `coreId: 2` / `C28xx_CPU2`.
