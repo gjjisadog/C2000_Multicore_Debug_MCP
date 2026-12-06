@@ -920,7 +920,7 @@ For a configured single-CPU target, program discovery/readiness checks require
 only its CPU1 image, including ordinary `.out` names without a CPU1 suffix.
 On the `agent` surface, open `debug.manual` with `c2000_openCapabilitySession`
 to call `c2000_getAcceptanceReadiness`. For a debug session that loads a program,
-follow `nextCapabilities` to open `debug.program`, then use the tools listed
+use the initially visible program-loading tools directly; then use the tools listed
 by readiness. With the `safe` profile, `advanced` exposes these tools directly.
 Dual-CPU isolation, CPU2 boot/IPC workflows and F28P65x-specific Flash bank/ERAD
 features remain device-specific; do not use them for F28374S. Existing F28P65x
@@ -1870,8 +1870,14 @@ For CPU2 sections in `RAMGS4`, the analysis emits an ownership action with `owne
 
 Without a session, use the default-visible `c2000_launchMulticoreDebugSafe`;
 it requires no capability session or dynamic tool-list refresh. With a
-connected session, open `debug.program` and use `c2000_loadProgram` with one
+connected session, use the default-visible `c2000_loadProgram` directly with one
 `programUri` and one `coreId`, including on a dual-core F28P65x.
+`c2000_loadProgram`, `c2000_loadPrograms`, and `c2000_loadSymbols` are in the
+initial `agent` tool list, without a capability session or dynamic list refresh.
+Safety profiles and target checks still apply. Single-core programming should
+not use the paired `c2000_runReloadAndDiagnose` workflow, which normally resets
+before loading. Paired reload rejects duplicate CPU1/CPU2 core IDs.
+
 For CPU1-only `.out` programming, call the launch tool with
 the registered `boardId` and only CPU1 in `cores`:
 
@@ -1968,6 +1974,14 @@ by calling `c2000_loadProgram`:
   "binaryLoadAddress": 524288
 }
 ```
+
+The bundled [MCP command cookbook](skills/c2000-multicore-debug/references/commands.md)
+provides task routing and JSON arguments for loading, resident attach/restart,
+connection recovery, static clients and lease handling. Current-session
+`c2000_runResidentIpcDebug` checks connection state and reconnects only
+disconnected cores before loading symbols. Reconnect failure stops before
+symbols/reset/run. `residentConnection` reports checked and reconnected core IDs.
+A released lease or closed session requires a fresh launch, not the old session ID.
 
 ## F28P65x Dual-Core Flash Programming Contract
 

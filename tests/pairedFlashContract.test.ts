@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { MockDebugAdapter } from "../src/adapters/MockDebugAdapter.js";
 import type { AdapterSession } from "../src/adapters/types.js";
 import { DebugSessionManager } from "../src/debug/DebugSessionManager.js";
@@ -13,6 +13,7 @@ import { DebugWorkflowService, resolvePairedFlashContract } from "../src/workflo
 import { F28P65X_PAIRED_FLASH_STARTUP, isPairedFlashPreset, ipcStartupPreset, resolveIpcStartupPreset } from "../src/workflows/startupProfiles.js";
 import { F28P65X_DEVCFG_BANKMUXSEL_ADDRESS, expectedF28P65xBankMuxSel } from "../src/hardware/mapOwnership.js";
 import { sha256File } from "../src/utils/fileHash.js";
+import { DebugMcpError } from "../src/utils/errors.js";
 
 const coreMap = [{ coreId: 0, coreName: "C28xx_CPU1" }, { coreId: 2, coreName: "C28xx_CPU2" }];
 const cpu1MarkerAddress = 0x80010;
@@ -534,6 +535,51 @@ describe("F28P65x paired Flash programming contract", () => {
     });
     expect(adapter.events.some(event => event.startsWith("load:"))).toBe(false);
     expect(adapter.events.some(event => event.startsWith("prepareFlashLoad:"))).toBe(false);
+  });
+
+  test.each(["attach-only", "restart-and-diagnose"] as const)("resident %s reconnects only a disconnected CPU2 before symbols", async mode => {
+    const { adapter, handlers, manager, input } = await fixture();
+    await manager.disconnectTarget(input.sessionId, 2);
+    if (mode === "attach-only") await manager.runCore(input.sessionId, 0);
+    adapter.events = [];
+    const connect = vi.spyOn(adapter, "connect");
+    const symbols = vi.spyOn(adapter, "loadSymbols");
+    const result = await handlers.runResidentIpcDebug({ ...input, mode, runMode: "debugger_runs_both" });
+    expect(result).toMatchObject({ success: true, residentConnection: { checkedCoreIds: [0, 2], reconnectedCoreIds: [2] } });
+    expect(connect.mock.calls.map(call => call[1])).toEqual([2]);
+    expect(connect.mock.invocationCallOrder[0]).toBeLessThan(symbols.mock.invocationCallOrder[0]!);
+    expect(adapter.events.some(event => /^(load|prepareFlashLoad):/.test(event))).toBe(false);
+    if (mode === "attach-only") {
+      expect(adapter.events).toEqual(["connect:2"]);
+      expect(await manager.getTargetState(input.sessionId, 0)).toMatchObject({ state: "Running" });
+    } else {
+      expect(adapter.events).toContain("run:0");
+      expect(adapter.events).toContain("run:2");
+    }
+  });
+
+  test.each(["attach-only", "restart-and-diagnose"] as const)("resident %s stops before symbols/reset/run when reconnect fails", async mode => {
+    const { adapter, handlers, manager, input } = await fixture();
+    await manager.disconnectTarget(input.sessionId, 2);
+    adapter.events = [];
+    vi.spyOn(adapter, "connect").mockRejectedValueOnce(new DebugMcpError("TargetConnectFailed", "probe unavailable"));
+    const symbols = vi.spyOn(adapter, "loadSymbols");
+    const result = await handlers.runResidentIpcDebug({ ...input, mode, runMode: "debugger_runs_both" });
+    expect(result).toMatchObject({ success: false, error: { code: "BatchOperationFailed" } });
+    expect(result.error.details.failed).toMatchObject([{ coreId: 2, error: { code: "TargetConnectFailed" } }]);
+    if (mode === "restart-and-diagnose") expect(result.error.details.workflowStage).toBe("resident-connect");
+    expect(symbols).not.toHaveBeenCalled();
+    expect(adapter.events).toEqual([]);
+  });
+
+  test.each(["attach-only", "restart-and-diagnose"] as const)("resident %s validates artifacts before reconnecting", async mode => {
+    const { adapter, handlers, manager, input } = await fixture();
+    await manager.disconnectTarget(input.sessionId, 2);
+    await rm(input.cpu2OutPath);
+    adapter.events = [];
+    const result = await handlers.runResidentIpcDebug({ ...input, mode, runMode: "debugger_runs_both" });
+    expect(result).toMatchObject({ success: false, error: { code: "ArtifactPairInvalid" } });
+    expect(adapter.events).toEqual([]);
   });
 
   test("resident debug reuses the session image pair and inferred maps", async () => {

@@ -22,6 +22,11 @@ host-only MCP request does not authorize board access.
 
 ## Quick workflow
 
+For programming, resident attach/restart, disconnected cores, or `unknown tool`,
+read the [MCP command cookbook](references/commands.md) and use its routing table
+and argument examples. Reuse the selected recipe within the current task; do
+not rediscover every tool on every call.
+
 1. For a host-only request, call the specific tool that answers it. For the
    first daemon-routed target operation, check `c2000_getDaemonHealth` and
    `c2000_listBoards` for registration, readiness, and ownership. Reuse current
@@ -47,11 +52,11 @@ host-only MCP request does not authorize board access.
    | --- | --- |
    | State or PC for selected cores in a current session | `c2000_getMulticoreSnapshot` with explicit `coreIds` |
    | Several expressions on one core with verified image identity | `c2000_evaluateMany` with one `expressions` array |
-   | CPU1-only `.out` programming | Without a session, use default-visible `c2000_launchMulticoreDebugSafe` with only CPU1 in `cores`; with connected core 0, open `debug.program` and use `c2000_loadProgram` |
+   | CPU1-only `.out` programming | Without a session, use default-visible `c2000_launchMulticoreDebugSafe` with only CPU1 in `cores`; with connected core 0, call default-visible `c2000_loadProgram` directly |
    | IPC acceptance | `c2000_runIpcAcceptance` with a current connected session, or `c2000_launchAndRunIpcAcceptance` when a launch is needed |
    | Attach to already-programmed Flash | `c2000_runResidentIpcDebug` with a current connected session, or `c2000_launchResidentIpcDebug` to attach; follow the identity check below |
    | CPU2 startup, illegal PC, or boot handoff diagnosis | `c2000_runBootHandoffDiagnosis` with a current session and verified image identity |
-   | Requested reload and diagnosis | `c2000_runReloadAndDiagnose` |
+   | Requested paired CPU1/CPU2 reload and diagnosis | `c2000_runReloadAndDiagnose`; requires two distinct cores and both images, never a CPU1-only fallback |
    | Complete failure evidence | `c2000_runFullDebugBundle` when the task or failure needs it |
    | Long-running HIL/acceptance or a multi-step test plan | `c2000_submitTestPlan`; for multi-board CAN use `c2000_submitMultiBoardCanAcceptance` |
 
@@ -134,7 +139,7 @@ debugger access. Load the exact CPU1/CPU2 pair or complete the manifest-bound
 resident image check before symbol-based observation, Scope, DLOG, ERAD,
 Variable Stream, or acceptance. `c2000_verifyResidentImage` connects only
 when requested and performs no program load, reset, run, or target write.
-For manual symbol loading on `advanced`, use `c2000_loadSymbols` after image
+For manual symbol loading, use default-visible `c2000_loadSymbols` after image
 verification. Specialized CAN fault/soak campaigns also use `advanced`; hardware
 mode is explicit.
 
@@ -143,9 +148,12 @@ For engineering verification, select `advanced` and use
 job artifact manifest before concluding.
 
 The default MCP connection uses `safe` + `agent`. It intentionally exposes a
-small task-level API rather than every safe atomic. Raw `runCore`, `loadProgram`,
-`loadSymbols`, generic waits, DLOG, ERAD, and Variable Stream lifecycle tools
-are advanced-only; their backend capability remains available to workflows.
+small task-level API plus default-visible `c2000_loadProgram`,
+`c2000_loadPrograms`, and `c2000_loadSymbols`. These three loading tools require
+no capability session or dynamic tool-list refresh; safety/identity/lease and
+Flash checks still apply. Raw `runCore`, generic waits, DLOG, ERAD, and Variable
+Stream lifecycle tools are advanced-only; their backend capability remains
+available to workflows.
 When a task genuinely needs one of these groups, call
 `c2000_listCapabilities`, then open only the required short-lived capability
 with a specific reason. Use `c2000_closeCapabilitySession` when finished; the
@@ -251,7 +259,9 @@ Route specialized work through a capability session instead of switching to
 
 - Manual per-core connect/run/halt/reset → `debug.manual`.
 - For a Codex or DSH sidebar watch, open `debug.manual`, call `c2000_openWatchView` on the interactive session with the requested expressions, and open the complete URL in Codex's in-app browser or present it for DSH's right-sidebar Browser. Read the requested values on the intended core; the page only displays observations. Use `observability.variables` for bounded periodic sampling.
-- Manual program or resident-image symbol loading → `debug.program`.
+- Program or resident-image symbol loading → default-visible `c2000_loadProgram`,
+  `c2000_loadPrograms`, or `c2000_loadSymbols`; `debug.program` remains compatible
+  metadata and is not needed to expose them.
 - CPU1-only programming needs no paired IPC workflow or CPU2 image. For a new
   session, use default-visible `c2000_launchMulticoreDebugSafe` directly: supply
   only CPU1 (`coreId: 0`, `coreName`/`corePattern: C28xx_CPU1`), its `programUri`
@@ -281,7 +291,7 @@ conflict with an explicit project restriction.
 
 Use the same smallest-capability route for DLOG (`observability.dlog`), bounded
 variable monitoring (`observability.variables`), manual per-core control
-(`debug.manual`), and manual program/symbol loading (`debug.program`). Prefer
+(`debug.manual`). Use the initial-list tools directly for program/symbol loading. Prefer
 the task workflow first; a recommendation is guidance, not authorization.
 
 Do not use shell, CCS GUI, TI active-target commands, or internal daemon RPCs
@@ -305,6 +315,8 @@ verification configuration, not in this Skill.
 
 ## References
 
+- [MCP command cookbook](references/commands.md): task-to-tool routing, JSON
+  examples, disconnected cores, static clients, and failure handling.
 - [Debugging workflows](references/debugging.md)
 - [Durable jobs and leases](references/durable-jobs.md)
 - [Hardware safety and evidence](references/hardware-safety.md)

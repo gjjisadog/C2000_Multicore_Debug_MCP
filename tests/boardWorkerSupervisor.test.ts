@@ -282,7 +282,7 @@ describe("board worker supervisor", () => {
     }
   });
 
-  test("includes the CCS host startup-preparation envelope in create-session timeout budgeting", async () => {
+  test("includes CCS host preparation and resident reconnection in worker timeout budgets", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "c2000-worker-startup-budget-"));
     directories.push(directory);
     const store = await SqliteStore.open(path.join(directory, "state.sqlite"));
@@ -305,6 +305,8 @@ describe("board worker supervisor", () => {
 
     try {
       expect(supervisor.commandTimeoutMs("c2000_createDebugSession", {})).toBe(38000);
+      expect(supervisor.commandTimeoutMs("c2000_runResidentIpcDebug", { timeoutMs: 20 }))
+        .toBe(supervisor.commandTimeoutMs("c2000_runIpcAcceptance", { timeoutMs: 20 }) + 60000);
     } finally {
       await supervisor.stopAll();
       store.close();

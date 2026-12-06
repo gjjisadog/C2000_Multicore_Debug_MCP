@@ -222,7 +222,7 @@ export class DebugWorkflowService {
     }
   }
 
-  async runIpcAcceptance(input: z.infer<typeof runIpcAcceptanceSchema>): Promise<ToolResult> {
+  async runIpcAcceptance(input: z.infer<typeof runIpcAcceptanceSchema>, reconnectDisconnectedCores = false): Promise<ToolResult> {
     const effectiveStartup = {
       startupPreset: input.startupPreset ?? null,
       resetType: input.resetType,
@@ -238,7 +238,7 @@ export class DebugWorkflowService {
     };
     let workflowStage = "artifact-validation";
     try {
-      const result = await this.runIpcAcceptanceCore(input, stage => { workflowStage = stage; });
+      const result = await this.runIpcAcceptanceCore(input, stage => { workflowStage = stage; }, reconnectDisconnectedCores);
       return { ...result, effectiveStartup, workflowStage: "completed" };
     } catch (error) {
       if (error instanceof DebugMcpError) {
@@ -282,10 +282,28 @@ export class DebugWorkflowService {
    */
   async attachResidentIpcDebug(input: z.infer<typeof runIpcAcceptanceSchema>): Promise<ToolResult> {
     const artifactPreflight = await assertIpcArtifactSet(input, artifactPath => this.manager.normalizeArtifactUri(artifactPath));
+    const coreIds = [input.cpu1CoreId, input.cpu2CoreId];
+    const reconnectedCoreIds = await this.reconnectResidentCores(input.sessionId, coreIds);
     const residentVerification = input.residentImageManifests?.length
       ? await this.verifyResidentImage(input.sessionId, input.residentImageManifests)
       : undefined;
-    return this.attachResidentIpcDebugInternal(input, artifactPreflight, residentVerification);
+    return {
+      ...await this.attachResidentIpcDebugInternal(input, artifactPreflight, residentVerification),
+      residentConnection: { checkedCoreIds: coreIds, reconnectedCoreIds }
+    };
+  }
+
+  private async reconnectResidentCores(sessionId: string, coreIds: CoreId[]): Promise<CoreId[]> {
+    const disconnectedCoreIds: CoreId[] = [];
+    for (const coreId of coreIds) {
+      const state = await this.manager.getTargetState(sessionId, coreId);
+      if (!state.connected) disconnectedCoreIds.push(coreId);
+    }
+    if (disconnectedCoreIds.length > 0) {
+      const connected = await this.manager.connectCores(sessionId, disconnectedCoreIds);
+      assertBatchSucceeded("connectResidentCores", connected);
+    }
+    return disconnectedCoreIds;
   }
 
   /** No-session attach variant used by the resident launch shortcut. */
@@ -463,15 +481,24 @@ export class DebugWorkflowService {
     return result;
   }
 
-  private async runIpcAcceptanceCore(input: z.infer<typeof runIpcAcceptanceSchema>, setStage: (stage: string) => void): Promise<ToolResult> {
+  private async runIpcAcceptanceCore(input: z.infer<typeof runIpcAcceptanceSchema>, setStage: (stage: string) => void, reconnectDisconnectedCores: boolean): Promise<ToolResult> {
     assertWorkflowStartupContract(input);
     const artifactPreflight = await assertIpcArtifactSet(input, artifactPath => this.manager.normalizeArtifactUri(artifactPath));
     setStage("artifact-preflight");
+    const coreIds = [input.cpu1CoreId, input.cpu2CoreId];
+    let reconnectedCoreIds: CoreId[] | undefined;
+    if (reconnectDisconnectedCores) {
+      setStage("resident-connect");
+      reconnectedCoreIds = await this.reconnectResidentCores(input.sessionId, coreIds);
+    }
     setStage("resident-image-verification");
     const residentVerification = input.residentImageManifests?.length
       ? await this.verifyResidentImage(input.sessionId, input.residentImageManifests)
       : undefined;
-    return this.runIpcAcceptanceInternal(input, artifactPreflight, setStage, residentVerification);
+    return {
+      ...await this.runIpcAcceptanceInternal(input, artifactPreflight, setStage, residentVerification),
+      ...(reconnectedCoreIds ? { residentConnection: { checkedCoreIds: coreIds, reconnectedCoreIds } } : {})
+    };
   }
 
   private async runIpcAcceptanceInternal(

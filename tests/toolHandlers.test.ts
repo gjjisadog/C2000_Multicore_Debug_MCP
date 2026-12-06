@@ -1895,6 +1895,21 @@ describe("tool handlers", () => {
     expect(adapter.events).not.toContain("run:2");
   });
 
+  test("runReloadAndDiagnose rejects a single core duplicated as CPU1 and CPU2 before target access", async () => {
+    const adapter = new WorkflowRecordingAdapter();
+    const manager = new DebugSessionManager(adapter, new LoadedProgramRegistry());
+    const handlers = createToolHandlers(manager);
+    const result = await handlers.runReloadAndDiagnose({
+      sessionId: "not-opened",
+      cpu1CoreId: 0,
+      cpu2CoreId: 0,
+      cpu1OutPath: "cpu1.out",
+      cpu2OutPath: "cpu1.out"
+    });
+    expect(result).toMatchObject({ success: false, error: { message: expect.stringContaining("c2000_loadProgram") } });
+    expect(adapter.events).toEqual([]);
+  });
+
   test("runReloadAndDiagnose fails closed when reset has a per-core failure", async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "c2000-mcp-reload-reset-failure-"));
     const cpu1OutPath = path.join(tempDir, "cpu1.out");

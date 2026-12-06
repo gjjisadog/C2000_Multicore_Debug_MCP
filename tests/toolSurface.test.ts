@@ -18,7 +18,7 @@ import {
   registerC2000Tools
 } from "../src/mcp/tools.js";
 
-const MAX_AGENT_TOOL_COUNT = 35;
+const MAX_AGENT_TOOL_COUNT = 38;
 
 function names(profile: "readonly" | "safe" | "full", surface: "agent" | "advanced" | "compatibility") {
   return new Set(definitionsForExposure(profile, surface).map(tool => tool.name));
@@ -131,6 +131,9 @@ describe("MCP tool surface profiles", () => {
       "c2000_confirmManualPowerCycle",
       "c2000_getMulticoreSnapshot",
       "c2000_verifyResidentImage",
+      "c2000_loadProgram",
+      "c2000_loadSymbols",
+      "c2000_loadPrograms",
       "c2000_evaluateMany",
       "c2000_collectFailureBundle",
       "c2000_exportTrace",
@@ -175,9 +178,6 @@ describe("MCP tool surface profiles", () => {
       "c2000_pause",
       "c2000_reset",
       "c2000_resetCores",
-      "c2000_loadProgram",
-      "c2000_loadPrograms",
-      "c2000_loadSymbols",
       "c2000_assignExpression",
       "c2000_assignExpressions",
       "c2000_injectFaults",
@@ -302,8 +302,8 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 107,
-      advancedOnlyCount: 105,
+      hiddenBySurfaceCount: 104,
+      advancedOnlyCount: 102,
       compatibilityOnlyCount: 2,
       hiddenAliases: ["c2000_continue", "c2000_pause"]
     }));
@@ -318,7 +318,7 @@ describe("MCP tool surface profiles", () => {
     expect(guide.surface).toBe("agent");
     expect(guide.aliases).toEqual([]);
     expect(guide.hiddenAliases).toEqual(["c2000_continue", "c2000_pause"]);
-    expect(guide.advancedOnly).toBe(105);
+    expect(guide.advancedOnly).toBe(102);
     expect(guide.compatibilityOnly).toBe(2);
   });
 
@@ -342,14 +342,14 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 107,
-      advancedOnlyCount: 105,
+      hiddenBySurfaceCount: 104,
+      advancedOnlyCount: 102,
       compatibilityOnlyCount: 2,
       counts: expect.objectContaining({
         registered: MAX_AGENT_TOOL_COUNT,
         hiddenBySafety: 8,
-        hiddenBySurface: 107,
-        advancedOnly: 105,
+        hiddenBySurface: 104,
+        advancedOnly: 102,
         compatibilityOnly: 2
       }),
       hiddenAliases: ["c2000_continue", "c2000_pause"]

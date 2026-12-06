@@ -31,7 +31,7 @@ export const CAPABILITY_DESCRIPTORS: readonly CapabilityDescriptor[] = [
   },
   {
     name: "debug.program",
-    description: "Program/symbol loading in an existing session. Without a session, use the default-visible c2000_launchMulticoreDebugSafe with only the requested cores. Opening this capability changes tool visibility, not target authorization.",
+    description: "Program/symbol loading tools are already in the initial tool list when allowed by the safety profile; no capability session or client refresh is required. Without a session, use c2000_launchMulticoreDebugSafe with only the requested cores. Opening this capability does not authorize target access.",
     risk: "program-load"
   },
   {

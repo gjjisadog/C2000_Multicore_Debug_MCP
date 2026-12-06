@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.35 - 2026-12-06
+
+- Expose program and symbol loading in the initial agent tool list so clients
+  that cache tools can program without dynamic capability refresh. Keep safety
+  profiles, lease fencing, image identity and Flash protections authoritative.
+- Route single-core programming directly to loadProgram and reject paired reload
+  requests that reuse one core as both CPU1 and CPU2.
+- Reconnect only disconnected cores before symbols in current-session resident
+  attach/restart workflows; stop before symbols/reset/run when reconnect fails.
+- Include resident reconnects in worker command budgets and return connection evidence.
+- Bundle an Agent command cookbook with task routing, validated JSON arguments,
+  static-client troubleshooting and session/lease recovery guidance.
+
+Validation: automated Mock coverage only; physical-board programming is not claimed.
+
 ## 0.7.34 - 2026-12-06
 
 - Expose the existing safe launch workflow on the default agent surface so

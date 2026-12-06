@@ -1661,7 +1661,7 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
         assertBoundedWorkflowPolling(parsed.timeoutMs, parsed.intervalMs);
         const result = resident.mode === "attach-only"
           ? await workflows.attachResidentIpcDebug(parsed)
-          : await workflows.runIpcAcceptance(parsed);
+          : await workflows.runIpcAcceptance(parsed, true);
         return ok({
           ...result,
           workflow: "c2000_runResidentIpcDebug",

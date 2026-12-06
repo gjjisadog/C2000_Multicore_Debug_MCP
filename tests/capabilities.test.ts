@@ -218,7 +218,7 @@ describe("C2000 task-aware capability exposure", () => {
       expect(base).toContain("c2000_openCapabilitySession");
       expect(base).toContain("c2000_closeCapabilitySession");
       expect(base).not.toContain("c2000_runCore");
-      expect(base).not.toContain("c2000_loadProgram");
+      expect(base).toContain("c2000_loadProgram");
       expect(base).not.toContain("c2000_describeDlogBuffer");
 
       const hiddenCall = await callTool(harness.server, "c2000_runCore", { sessionId: "not-used", coreId: 0 });
@@ -232,7 +232,7 @@ describe("C2000 task-aware capability exposure", () => {
 
       const opened = await callTool(harness.server, "c2000_openCapabilitySession", {
         capability: "debug.manual",
-        reason: "Inspect one stalled core without enabling program or observability tools"
+        reason: "Inspect one stalled core without enabling observability tools"
       });
       expect(opened.structuredContent).toEqual(expect.objectContaining({
         success: true,
@@ -247,7 +247,7 @@ describe("C2000 task-aware capability exposure", () => {
       for (const name of ["c2000_connectTarget", "c2000_runCore", "c2000_haltCore", "c2000_reset", "c2000_getTargetState"]) {
         expect(after, name).toContain(name);
       }
-      for (const name of ["c2000_loadProgram", "c2000_loadSymbols", "c2000_describeDlogBuffer", "c2000_startVariableStream", "c2000_configureEradProfile"]) {
+      for (const name of ["c2000_describeDlogBuffer", "c2000_startVariableStream", "c2000_configureEradProfile"]) {
         expect(after, name).not.toContain(name);
       }
 
@@ -285,7 +285,7 @@ describe("C2000 task-aware capability exposure", () => {
       expect(names).toContain("c2000_launchMulticoreDebugSafe");
       expect(names).not.toContain("c2000_runCore");
       expect(names).not.toContain("c2000_createDebugSession");
-      expect(names).not.toContain("c2000_loadProgram");
+      expect(names).toContain("c2000_loadProgram");
       expect(names).not.toContain("c2000_launchMulticoreDebugWithActions");
       expect(definitionsForDynamicExposure("readonly", "agent", []))
         .not.toContainEqual(expect.objectContaining({ name: "c2000_launchMulticoreDebugSafe" }));
@@ -383,6 +383,58 @@ describe("C2000 task-aware capability exposure", () => {
     }
   });
 
+  test.each([
+    ["c2000_loadProgram", false],
+    ["c2000_loadPrograms", false],
+    ["c2000_loadProgram", true],
+    ["c2000_loadPrograms", true]
+  ] as const)("%s programs only CPU1 from a cached initial tool list without reset (expired grant: %s)", async (toolName, expireGrant) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "c2000-cached-program-"));
+    const programUri = path.join(directory, "cpu1.out");
+    await writeFile(programUri, "cpu1-image");
+    const harness = createHarness("safe", "agent", [directory]);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "static-tool-list-client", version: "test" });
+    const load = vi.spyOn(harness.manager, "loadPrograms");
+    const reset = vi.spyOn(harness.manager, "resetCore");
+    const resetCores = vi.spyOn(harness.manager, "resetCores");
+    const run = vi.spyOn(harness.manager, "runCore");
+    try {
+      const { sessionId } = await harness.manager.createDebugSession({ sessionName: "existing-session" });
+      await harness.manager.connectCores(sessionId, [0, 2]);
+      const cpu2Before = await harness.manager.getTargetState(sessionId, 2);
+      await harness.server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const initialTools = listedNames(await client.listTools());
+      for (const name of ["c2000_loadProgram", "c2000_loadPrograms", "c2000_loadSymbols"]) {
+        expect(initialTools).toContain(name);
+      }
+      // Static clients keep this list even after capability notifications.
+      if (expireGrant) {
+        harness.registration.capabilitySessions.open("debug.program", "Check expiry does not hide core loading tools", 1);
+        harness.clock.now += 1_001;
+        harness.registration.capabilitySessions.purgeExpired();
+      }
+      expect(harness.registration.capabilitySessions.activeCapabilities()).toEqual([]);
+      const program = { coreId: 0, programUri };
+      const response = await client.callTool({
+        name: toolName,
+        arguments: toolName === "c2000_loadProgram" ? { sessionId, ...program } : { sessionId, programs: [program] }
+      });
+      expect(response.isError).toBe(false);
+      expect(response.structuredContent).toMatchObject({ success: true, sessionId });
+      expect(load).toHaveBeenCalledExactlyOnceWith(sessionId, [expect.objectContaining(program)]);
+      expect(reset).not.toHaveBeenCalled();
+      expect(resetCores).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(await harness.manager.getTargetState(sessionId, 2)).toEqual(cpu2Before);
+    } finally {
+      await client.close();
+      await disposeHarness(harness);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("Safety remains authoritative when a capability is requested", async () => {
     const readonly = createHarness("readonly", "agent");
     try {
@@ -405,6 +457,11 @@ describe("C2000 task-aware capability exposure", () => {
       const names = listedNames(await listTools(readonly.server));
       expect(names).not.toContain("c2000_loadProgram");
       expect(names).not.toContain("c2000_loadSymbols");
+      expect(names).not.toContain("c2000_loadPrograms");
+      const load = vi.spyOn(readonly.manager, "loadPrograms");
+      const direct = await callTool(readonly.server, "c2000_loadProgram", { sessionId: "unused", coreId: 0, programUri: "cpu1.out" });
+      expect(direct.structuredContent).toMatchObject({ success: false, error: { code: "CapabilityNotAllowedBySafetyProfile" } });
+      expect(load).not.toHaveBeenCalled();
     } finally {
       await disposeHarness(readonly);
     }

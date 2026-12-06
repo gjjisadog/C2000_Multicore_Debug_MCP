@@ -168,13 +168,6 @@ describe("F28374S / XDS100 compatibility", () => {
         expect((await readiness()).structuredContent).toMatchObject({ success: true, nextTools: [] });
         return;
       }
-      if (surface === "agent") {
-        expect((await readiness()).structuredContent).toMatchObject({
-          success: true, nextTools: ["c2000_openCapabilitySession"], nextCapabilities: ["debug.program"]
-        });
-        expect((await openCapability("debug.program")).structuredContent).toMatchObject({ success: true });
-      }
-
       const nextTools = ["c2000_createDebugSession", "c2000_connectCores", "c2000_loadProgram", "c2000_runCore", "c2000_haltCore"];
       const result = await readiness();
       expect(result.structuredContent).toMatchObject({ success: true, readyForHardwareAcceptance: true, nextTools });

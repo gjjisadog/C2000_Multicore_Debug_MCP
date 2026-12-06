@@ -909,7 +909,7 @@ export const runResidentIpcDebugSchema = z.object({
   cpu1ResetStateExpression: z.string().min(1).optional(),
   bootSyncExpressions: z.array(bootObservationExpressionSchema).min(1).max(64).optional(),
   mode: z.enum(["attach-only", "restart-and-diagnose"]).default("attach-only")
-    .describe("attach-only preserves the running target and only connects/loads symbols/reads evidence; restart-and-diagnose retains the legacy bounded CPU1/CPU2 handoff workflow."),
+    .describe("Both modes check connection state and reconnect only disconnected cores in the current valid session before loading symbols. attach-only issues no halt/reset/run; restart-and-diagnose performs the bounded CPU1/CPU2 handoff. A released lease or closed session requires a new launch."),
   runMode: workflowRunModeSchema.default("cpu1_boots_cpu2")
     .describe("For a controlled CPU2-first debug startup, explicitly select cpu2_pre_running; MCP verifies CPU2 remains Running before releasing CPU1. This is separate from cold-start attach-only evidence."),
   residentIdentityPolicy: z.enum(["require-known", "operator-confirmed"]).default("operator-confirmed")
@@ -1076,6 +1076,9 @@ export const runReloadAndDiagnoseSchema = z.object({
   verifyRuntimeRamOwnership: z.boolean().default(false),
   collectDebugBundle: z.boolean().default(false),
   outputDir: z.string().min(1).optional()
+}).refine(input => input.cpu1CoreId !== input.cpu2CoreId, {
+  path: ["cpu2CoreId"],
+  message: "Paired reload requires distinct CPU1 and CPU2 core IDs. Use c2000_loadProgram for single-core programming."
 });
 
 export const runFullDebugBundleSchema = z.object({
