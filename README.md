@@ -1868,9 +1868,37 @@ For CPU2 sections in `RAMGS4`, the analysis emits an ownership action with `owne
 
 ## Single-image Flash programming
 
-Use `c2000_loadProgram` with one `programUri` and one `coreId`, including on a
-dual-core F28P65x. Open the `debug.program` capability on the agent surface.
-Create a debug session for the board and connect the target core.
+Without a session, use the default-visible `c2000_launchMulticoreDebugSafe`;
+it requires no capability session or dynamic tool-list refresh. With a
+connected session, open `debug.program` and use `c2000_loadProgram` with one
+`programUri` and one `coreId`, including on a dual-core F28P65x.
+For CPU1-only `.out` programming, call the launch tool with
+the registered `boardId` and only CPU1 in `cores`:
+
+```json
+{
+  "boardId": "my-board",
+  "cores": [{
+    "coreId": 0,
+    "coreName": "C28xx_CPU1",
+    "corePattern": "C28xx_CPU1",
+    "programUri": "/path/to/cpu1.out",
+    "mapUri": "/path/to/cpu1.map"
+  }]
+}
+```
+
+Leave startup presets, reset/load/run sequences and checks omitted for this
+programming-only path. It creates a CPU1-only session, connects, loads, halts
+and snapshots CPU1; CPU2 needs no image and is not connected or programmed.
+Idle cleanup is armed by default. Set `autoCloseOnComplete: false` for continued
+interactive work, and open `debug.manual` if reset/run is requested.
+Capability exposure changes visibility; an already-authorized operation does
+not need a second user approval solely to open it. Explicit project restrictions
+still apply.
+Do not use a resident-image attach workflow merely to obtain a programming
+session: it correctly rejects a new `.out` whose hash differs from resident
+Flash. Use the launch tool above to program the new image.
 
 For firmware that links both virtual CPU modules into one CPU1 image, create
 the session with CPU1 only, program that image once on core 0, and reset/run

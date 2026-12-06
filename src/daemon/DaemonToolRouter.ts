@@ -1050,7 +1050,7 @@ export class DaemonToolRouter implements C2000ToolInvoker {
             expectedSha256: expected?.sha256,
             requestedSha256: metadata.sha256,
             requestedProgramUri: normalizedRequestedUri,
-            nextAction: "Discard the old observation session and load the exact CPU1/CPU2 image pair under one fresh board lease."
+            nextAction: "For resident observation, use the exact artifact recorded for each requested core. To program a new CPU1-only .out, close the old observation session and use c2000_launchMulticoreDebugSafe with only CPU1 in cores; no CPU2 image is required."
           });
         }
       } catch (error) {
@@ -1087,7 +1087,7 @@ export class DaemonToolRouter implements C2000ToolInvoker {
             expectedSha256: expected.sha256,
             requestedSha256: metadata.sha256,
             requestedProgramUri: normalizedRequestedUri,
-            nextAction: "Use the exact CPU1/CPU2 image pair that was programmed, or intentionally program and record the new pair through MCP."
+            nextAction: "For resident observation, use the exact artifact programmed on each requested core. To program a new CPU1-only .out, close the old observation session and use c2000_launchMulticoreDebugSafe with only CPU1 in cores; no CPU2 image is required."
           });
         }
       } catch (error) {

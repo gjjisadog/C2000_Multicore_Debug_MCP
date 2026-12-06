@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.34 - 2026-12-06
+
+- Expose the existing safe launch workflow on the default agent surface so
+  CPU1-only programming needs neither a pre-existing session nor dynamic
+  capability-list refresh. CPU2 artifacts are not required for this path.
+- Keep the safe launch response from redirecting callers to target-action
+  tools and document the single-core programming contract.
+- Preserve resident-image hash checks while directing new CPU1 images to
+  programming rather than paired-image resident attachment.
+- Clarify that opening a capability does not require a second approval for
+  an already-authorized board operation; explicit project limits still apply.
+
+
 ## 0.7.33 - 2026-12-02
 
 - Reuse successful `if-changed` preflight matches to avoid repeated artifact

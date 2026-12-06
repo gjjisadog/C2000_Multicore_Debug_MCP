@@ -31,7 +31,7 @@ export const CAPABILITY_DESCRIPTORS: readonly CapabilityDescriptor[] = [
   },
   {
     name: "debug.program",
-    description: "Manual program/symbol loading operations. Use only when workflow-level reload behavior is insufficient.",
+    description: "Program/symbol loading in an existing session. Without a session, use the default-visible c2000_launchMulticoreDebugSafe with only the requested cores. Opening this capability changes tool visibility, not target authorization.",
     risk: "program-load"
   },
   {

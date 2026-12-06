@@ -544,7 +544,10 @@ describe("daemon tool router interactive session lifecycle", () => {
       sessionId: "dbg-image",
       coreId: 0,
       programUri: programPath
-    })).rejects.toMatchObject({ code: "TargetImageMismatch" });
+    })).rejects.toMatchObject({
+      code: "TargetImageMismatch",
+      details: { nextAction: expect.stringContaining("c2000_launchMulticoreDebugSafe with only CPU1") }
+    });
     fixture.registry.leases.release(lease.lease.leaseId, lease.leaseToken);
     fixture.store.close();
   });

@@ -2265,7 +2265,10 @@ export function createToolHandlers(manager: DebugSessionManager, deps: ToolHandl
 
     async launchMulticoreDebugSafe(input: z.input<typeof launchMulticoreDebugSafeSchema>) {
       const parsed = launchMulticoreDebugSafeSchema.parse(input);
-      return this.launchMulticoreDebug({ ...parsed, cores: parsed.cores.map(core => ({ ...core, ramOwnershipPolicy: core.ramOwnershipPolicy ?? "require-map" })) });
+      const result = await this.launchMulticoreDebug({ ...parsed, cores: parsed.cores.map(core => ({ ...core, ramOwnershipPolicy: core.ramOwnershipPolicy ?? "require-map" })) });
+      // The shared legacy handler's deprecation points to a different action contract.
+      const { deprecated, replacementTool, ...safeResult } = result;
+      return safeResult;
     },
 
     async launchMulticoreDebugWithActions(input: z.input<typeof launchMulticoreDebugWithActionsSchema>) {

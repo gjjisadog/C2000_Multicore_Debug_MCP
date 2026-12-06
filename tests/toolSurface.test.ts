@@ -18,7 +18,7 @@ import {
   registerC2000Tools
 } from "../src/mcp/tools.js";
 
-const MAX_AGENT_TOOL_COUNT = 34;
+const MAX_AGENT_TOOL_COUNT = 35;
 
 function names(profile: "readonly" | "safe" | "full", surface: "agent" | "advanced" | "compatibility") {
   return new Set(definitionsForExposure(profile, surface).map(tool => tool.name));
@@ -135,6 +135,7 @@ describe("MCP tool surface profiles", () => {
       "c2000_collectFailureBundle",
       "c2000_exportTrace",
       "c2000_launchAndRunIpcAcceptance",
+      "c2000_launchMulticoreDebugSafe",
       "c2000_runIpcAcceptance",
       "c2000_runResidentIpcDebug",
       "c2000_launchResidentIpcDebug",
@@ -187,7 +188,6 @@ describe("MCP tool surface profiles", () => {
       "c2000_diagnoseCpu2Boot",
       "c2000_diagnoseBootHandoff",
       "c2000_launchMulticoreDebug",
-      "c2000_launchMulticoreDebugSafe",
       "c2000_launchMulticoreDebugWithActions",
       "c2000_reloadResetRunToMain",
       "c2000_startVariableStream",
@@ -302,8 +302,8 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 108,
-      advancedOnlyCount: 106,
+      hiddenBySurfaceCount: 107,
+      advancedOnlyCount: 105,
       compatibilityOnlyCount: 2,
       hiddenAliases: ["c2000_continue", "c2000_pause"]
     }));
@@ -318,7 +318,7 @@ describe("MCP tool surface profiles", () => {
     expect(guide.surface).toBe("agent");
     expect(guide.aliases).toEqual([]);
     expect(guide.hiddenAliases).toEqual(["c2000_continue", "c2000_pause"]);
-    expect(guide.advancedOnly).toBe(106);
+    expect(guide.advancedOnly).toBe(105);
     expect(guide.compatibilityOnly).toBe(2);
   });
 
@@ -332,6 +332,7 @@ describe("MCP tool surface profiles", () => {
     const manager = new DebugSessionManager(new MockDebugAdapter(), new LoadedProgramRegistry());
 
     registerC2000Tools(server, manager, {}, "safe", { allowedReadRoots: [process.cwd()], allowedWriteRoots: [] }, {}, {}, "agent");
+    expect(handlers.has("c2000_launchMulticoreDebugSafe")).toBe(true);
     const result = await handlers.get("c2000_getToolContracts")!({});
 
     expect(result.structuredContent).toEqual(expect.objectContaining({
@@ -341,14 +342,14 @@ describe("MCP tool surface profiles", () => {
       surface: "agent",
       registeredToolCount: MAX_AGENT_TOOL_COUNT,
       hiddenBySafetyCount: 8,
-      hiddenBySurfaceCount: 108,
-      advancedOnlyCount: 106,
+      hiddenBySurfaceCount: 107,
+      advancedOnlyCount: 105,
       compatibilityOnlyCount: 2,
       counts: expect.objectContaining({
         registered: MAX_AGENT_TOOL_COUNT,
         hiddenBySafety: 8,
-        hiddenBySurface: 108,
-        advancedOnly: 106,
+        hiddenBySurface: 107,
+        advancedOnly: 105,
         compatibilityOnly: 2
       }),
       hiddenAliases: ["c2000_continue", "c2000_pause"]
@@ -431,8 +432,8 @@ describe("MCP tool surface profiles", () => {
     expect(fullCompatibility.bytes).toBeGreaterThan(safeCompatibility.bytes);
   });
 
-  test("hidden MCP workflows still retain backend capability", async () => {
-    expect(names("safe", "agent")).not.toContain("c2000_launchMulticoreDebugSafe");
+  test("default launch workflow retains backend capability", async () => {
+    expect(names("safe", "agent")).toContain("c2000_launchMulticoreDebugSafe");
     const manager = new DebugSessionManager(new MockDebugAdapter(), new LoadedProgramRegistry());
     try {
       const invoker = createC2000ToolInvoker(manager);

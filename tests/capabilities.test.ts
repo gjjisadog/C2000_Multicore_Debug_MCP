@@ -1,4 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -27,7 +30,7 @@ interface Harness {
   clock: { now: number };
 }
 
-function createHarness(profile: "readonly" | "safe" | "full" = "safe", surface: "agent" | "advanced" | "compatibility" = "agent"): Harness {
+function createHarness(profile: "readonly" | "safe" | "full" = "safe", surface: "agent" | "advanced" | "compatibility" = "agent", allowedReadRoots = [process.cwd()]): Harness {
   const server = new McpServer({ name: "c2000-capability-test", version: "test" });
   const manager = new DebugSessionManager(new MockDebugAdapter(), new LoadedProgramRegistry());
   const clock = { now: Date.parse("2026-09-01T00:00:00.000Z") };
@@ -54,7 +57,7 @@ function createHarness(profile: "readonly" | "safe" | "full" = "safe", surface: 
       }
     },
     profile,
-    { allowedReadRoots: [process.cwd()], allowedWriteRoots: [] },
+    { allowedReadRoots, allowedWriteRoots: [] },
     {},
     {},
     surface,
@@ -265,6 +268,46 @@ describe("C2000 task-aware capability exposure", () => {
       }));
     } finally {
       await disposeHarness(harness);
+    }
+  });
+
+  test("initial tool list supports CPU1-only programming without capability refresh or resident attach", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "c2000-cpu1-only-"));
+    const programUri = path.join(directory, "cpu1.out");
+    await writeFile(programUri, "cpu1-image");
+    const harness = createHarness("safe", "agent", [directory]);
+    const connect = vi.spyOn(harness.manager, "connectTarget");
+    const load = vi.spyOn(harness.manager, "loadProgramWithMap");
+    const reset = vi.spyOn(harness.manager, "resetCore");
+    const run = vi.spyOn(harness.manager, "runCore");
+    try {
+      const names = listedNames(await listTools(harness.server));
+      expect(names).toContain("c2000_launchMulticoreDebugSafe");
+      expect(names).not.toContain("c2000_runCore");
+      expect(names).not.toContain("c2000_createDebugSession");
+      expect(names).not.toContain("c2000_loadProgram");
+      expect(names).not.toContain("c2000_launchMulticoreDebugWithActions");
+      expect(definitionsForDynamicExposure("readonly", "agent", []))
+        .not.toContainEqual(expect.objectContaining({ name: "c2000_launchMulticoreDebugSafe" }));
+      const response = await callTool(harness.server, "c2000_launchMulticoreDebugSafe", {
+        cores: [{ coreId: 0, coreName: "C28xx_CPU1", corePattern: "C28xx_CPU1", programUri }]
+      });
+      const result = response.structuredContent;
+      expect(result).toEqual(expect.objectContaining({
+        success: true,
+        autoClose: expect.objectContaining({ armed: true }),
+        snapshot: expect.objectContaining({ cores: [expect.objectContaining({ coreId: 0, loadedProgram: programUri })] })
+      }));
+      expect(result).not.toHaveProperty("replacementTool");
+      expect(result).not.toHaveProperty("deprecated");
+      expect(connect.mock.calls.map(call => call[1])).toEqual([0]);
+      expect(load.mock.calls.map(call => call[1])).toEqual([0]);
+      expect(reset).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(harness.registration.capabilitySessions.activeCapabilities()).toEqual([]);
+    } finally {
+      await disposeHarness(harness);
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

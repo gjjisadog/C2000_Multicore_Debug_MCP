@@ -47,6 +47,7 @@ host-only MCP request does not authorize board access.
    | --- | --- |
    | State or PC for selected cores in a current session | `c2000_getMulticoreSnapshot` with explicit `coreIds` |
    | Several expressions on one core with verified image identity | `c2000_evaluateMany` with one `expressions` array |
+   | CPU1-only `.out` programming | Without a session, use default-visible `c2000_launchMulticoreDebugSafe` with only CPU1 in `cores`; with connected core 0, open `debug.program` and use `c2000_loadProgram` |
    | IPC acceptance | `c2000_runIpcAcceptance` with a current connected session, or `c2000_launchAndRunIpcAcceptance` when a launch is needed |
    | Attach to already-programmed Flash | `c2000_runResidentIpcDebug` with a current connected session, or `c2000_launchResidentIpcDebug` to attach; follow the identity check below |
    | CPU2 startup, illegal PC, or boot handoff diagnosis | `c2000_runBootHandoffDiagnosis` with a current session and verified image identity |
@@ -251,6 +252,15 @@ Route specialized work through a capability session instead of switching to
 - Manual per-core connect/run/halt/reset → `debug.manual`.
 - For a Codex or DSH sidebar watch, open `debug.manual`, call `c2000_openWatchView` on the interactive session with the requested expressions, and open the complete URL in Codex's in-app browser or present it for DSH's right-sidebar Browser. Read the requested values on the intended core; the page only displays observations. Use `observability.variables` for bounded periodic sampling.
 - Manual program or resident-image symbol loading → `debug.program`.
+- CPU1-only programming needs no paired IPC workflow or CPU2 image. For a new
+  session, use default-visible `c2000_launchMulticoreDebugSafe` directly: supply
+  only CPU1 (`coreId: 0`, `coreName`/`corePattern: C28xx_CPU1`), its `programUri`
+  and matching `mapUri`. Leave startup presets, load/run sequences and checks
+  omitted; this path loads and leaves CPU1 halted. For requested reset/run,
+  open `debug.manual` separately. Preserve explicit project restrictions.
+  This launch needs no capability or tool-list refresh. Do not use resident
+  attach to obtain a programming session; `TargetImageMismatch` for a new
+  `.out` is expected there and must not be bypassed.
 - Generic expression waits → `debug.wait`.
 - Bounded variable monitoring → `observability.variables`.
 - Existing target-side DLOG capture → `observability.dlog`.
@@ -264,6 +274,10 @@ For example, ISR cycle analysis is:
 the ERAD profile → close the capability session. The capability only changes
 MCP tool visibility; the configured Safety Profile and every tool's effects,
 approval class, lease fencing, and core identity checks remain in force.
+Opening a capability is not a separate user-approval gate. When the user has
+already authorized the board operation, open the smallest required capability
+with a task reason and continue; ask only for missing authorization or a real
+conflict with an explicit project restriction.
 
 Use the same smallest-capability route for DLOG (`observability.dlog`), bounded
 variable monitoring (`observability.variables`), manual per-core control
@@ -272,7 +286,7 @@ the task workflow first; a recommendation is guidance, not authorization.
 
 Do not use shell, CCS GUI, TI active-target commands, or internal daemon RPCs
 when an atomic is hidden. If the default workflow is insufficient, request the
-smallest matching capability explicitly; never open a broad capability merely
+smallest matching capability through `c2000_openCapabilitySession`; never open a broad capability merely
 because a workflow is available.
 
 ## Completion contract
